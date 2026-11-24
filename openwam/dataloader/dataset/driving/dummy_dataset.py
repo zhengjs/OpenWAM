@@ -1,7 +1,7 @@
 """Dummy autonomous-driving dataset (Track B debug): synthetic index rows in
 memory + the SAME on-disk clip layout as the real suite — no ``lance`` needed.
 
-``DummyDrivingDataset`` mirrors :class:`~openwam.dataloader.dataset.autodriving_dataset.AutoDrivingDataset`
+``DummyDrivingDataset`` mirrors :class:`~openwam.dataloader.dataset.driving.autodriving_dataset.AutoDrivingDataset`
 field-for-field (sample_id / clip_uri / anchor / cam_frame_offsets / nav /
 cot / scene_tags / sample_weight / raw_gt_trajectory + mask, then the same
 preprocessor chain), but the "index" is synthesized deterministically over a

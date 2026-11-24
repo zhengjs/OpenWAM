@@ -74,24 +74,26 @@ def list_registered_datasets():
 
 def _register_builtins():
     """Register all built-in dataset classes."""
-    from openwam.dataloader.dataset.agibotworld_dataset import MultiAgiBotWorldDataset
-    from openwam.dataloader.dataset.ebench_dataset import EBenchDataset
-    from openwam.dataloader.dataset.interndata_a1_dataset import InternDataA1Dataset
-    from openwam.dataloader.dataset.autodriving_dataset import AutoDrivingDataset
-    from openwam.dataloader.dataset.libero_dataset import LiberoDataset
     from openwam.dataloader.dataset.mixture_dataset import MixtureDataset
-    from openwam.dataloader.dataset.oxe_droid_dataset import OxeDroidDataset
-    from openwam.dataloader.dataset.robocasa365_dataset import MultiTaskRoboCasa365Dataset
-    from openwam.dataloader.dataset.robocasa_gr1_dataset import MultiRoboCasaGR1Dataset
-    from openwam.dataloader.dataset.robocoin_dataset import MultiRobotCOINDataset
-    from openwam.dataloader.dataset.robodojo_dataset import MultiTaskRoboDojoDataset
-    from openwam.dataloader.dataset.robotwin_dataset import MultiTaskRoboTwinDataset
-    from openwam.dataloader.dataset.vlabench_dataset import VLABenchDataset
+    from openwam.dataloader.dataset.iter_mixture_dataset import IterMixtureDataset
+    register_dataset("mixture")(MixtureDataset)
+    register_dataset("mixture")(IterMixtureDataset)
+
+    from openwam.dataloader.dataset.robot.agibotworld_dataset import MultiAgiBotWorldDataset
+    from openwam.dataloader.dataset.robot.ebench_dataset import EBenchDataset
+    from openwam.dataloader.dataset.robot.interndata_a1_dataset import InternDataA1Dataset
+    from openwam.dataloader.dataset.robot.libero_dataset import LiberoDataset
+    from openwam.dataloader.dataset.robot.oxe_droid_dataset import OxeDroidDataset
+    from openwam.dataloader.dataset.robot.robocasa365_dataset import MultiTaskRoboCasa365Dataset
+    from openwam.dataloader.dataset.robot.robocasa_gr1_dataset import MultiRoboCasaGR1Dataset
+    from openwam.dataloader.dataset.robot.robocoin_dataset import MultiRobotCOINDataset
+    from openwam.dataloader.dataset.robot.robodojo_dataset import MultiTaskRoboDojoDataset
+    from openwam.dataloader.dataset.robot.robotwin_dataset import MultiTaskRoboTwinDataset
+    from openwam.dataloader.dataset.robot.vlabench_dataset import VLABenchDataset
 
     register_dataset("robotwin")(MultiTaskRoboTwinDataset)
     register_dataset("robodojo")(MultiTaskRoboDojoDataset)
     register_dataset("agibotworld")(MultiAgiBotWorldDataset)
-    register_dataset("mixture")(MixtureDataset)
     register_dataset("robocasa_gr1")(MultiRoboCasaGR1Dataset)
     register_dataset("robocoin")(MultiRobotCOINDataset)
     register_dataset("ebench")(EBenchDataset)
@@ -103,12 +105,13 @@ def _register_builtins():
     # points at a bucket or at the dataset root.
     register_dataset("interndata_a1")(InternDataA1Dataset)
     register_dataset("vlabench")(VLABenchDataset)
+
+    from openwam.dataloader.dataset.driving.autodriving_dataset import AutoDrivingDataset
+    from openwam.dataloader.dataset.driving.dummy_dataset import DummyDrivingDataset
     # Track B (driving): lazy lance import inside the module keeps this
     # registration safe on robot-only hosts.
     register_dataset("lance_clip")(AutoDrivingDataset)
     # Track B debug twin: synthetic storage, in-memory index (no lance).
-    from openwam.dataloader.dataset.dummy_dataset import DummyDrivingDataset
-
     register_dataset("dummy_clip")(DummyDrivingDataset)
 
 
