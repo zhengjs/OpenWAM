@@ -24,9 +24,9 @@ import numpy as np
 import torch
 from PIL import Image
 
-from openwam.contracts.data_contract import PipelineContext
 from openwam.dataloader.preprocessors.base import BasePreprocessor
 from openwam.dataloader.utils.multiview import assemble_multiview_layout
+from openwam.dataloader.preprocessors.constant import DatasetKey
 
 __all__ = ["MultiViewImageProcessor"]
 
@@ -70,18 +70,20 @@ class MultiViewImageProcessor(BasePreprocessor):
         self.patch_size = int(patch_size)
         self.merge_size = int(merge_size)
 
-    def process(self, ctx: PipelineContext) -> PipelineContext:
-        if ctx.raw_images is None:
-            raise ValueError("MultiViewImageProcessor: ctx.raw_images is empty (run multicam_decode first)")
+    REQUIRED_KEYS = (DatasetKey.RAW_IMAGES,)
+    PRODUCED_KEYS = (DatasetKey.PIXEL_VALUES, DatasetKey.PIXEL_VALUES_BY_CAM, DatasetKey.IMAGE_GRID_THW,)
+
+    def process(self, data: dict) -> dict:
+        # Chain-internal transport: consumed via pop (never left for later stages).
+        raw_images = data.pop(DatasetKey.RAW_IMAGES)
 
         if self.mode == "wam_canvas":
-            ctx.pixel_values = self._compose_canvas(ctx.raw_images)
+            data[DatasetKey.PIXEL_VALUES] = self._compose_canvas(raw_images)
         elif self.mode == "standard_tensor":
-            ctx.pixel_values_by_cam = self._per_cam_tensors(ctx.raw_images)
+            data[DatasetKey.PIXEL_VALUES_BY_CAM] = self._per_cam_tensors(raw_images)
         else:
-            self._pack_qwen(ctx, ctx.raw_images)
-        ctx.raw_images = None  # consumed
-        return ctx
+            self._pack_qwen(data, raw_images)
+        return data
 
     # ----- layouts ---------------------------------------------------------------
 
@@ -117,7 +119,7 @@ class MultiViewImageProcessor(BasePreprocessor):
             out[cam] = tensor.permute(0, 3, 1, 2)  # [T, C, H, W]
         return out
 
-    def _pack_qwen(self, ctx: PipelineContext, raw_images: Dict[str, np.ndarray]) -> None:
+    def _pack_qwen(self, data: dict, raw_images: Dict[str, np.ndarray]) -> None:
         p, m = self.patch_size, self.merge_size
         factor = p * m
         all_patches: List[np.ndarray] = []
@@ -131,5 +133,5 @@ class MultiViewImageProcessor(BasePreprocessor):
                     img = img.resize((tw, th), Image.BILINEAR)
                 all_patches.append(_patchify(img, p))
                 grids.append([1, th // p, tw // p])
-        ctx.pixel_values = torch.from_numpy(np.concatenate(all_patches, axis=0))
-        ctx.image_grid_thw = torch.tensor(grids, dtype=torch.long)
+        data[DatasetKey.PIXEL_VALUES] = torch.from_numpy(np.concatenate(all_patches, axis=0))
+        data[DatasetKey.IMAGE_GRID_THW] = torch.tensor(grids, dtype=torch.long)

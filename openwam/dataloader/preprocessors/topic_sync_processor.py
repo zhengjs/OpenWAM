@@ -22,10 +22,10 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
-from openwam.contracts.data_contract import PipelineContext
 from openwam.dataloader.utils.clip_reader import ClipReader
 from openwam.dataloader.preprocessors.base import BasePreprocessor
 from openwam.dataloader.utils.poses import quat_wxyz_to_rot6d
+from openwam.dataloader.preprocessors.constant import DatasetKey
 
 __all__ = ["TopicTimeSynchronizer"]
 
@@ -86,17 +86,20 @@ class TopicTimeSynchronizer(BasePreprocessor):
         self.rot6d_source = rot6d_source
         self.rot6d_source_format = rot6d_source_format
 
-    def process(self, ctx: PipelineContext) -> PipelineContext:
-        if ctx.clip_uri == "" or ctx.anchor_timestamp_us is None:
+    REQUIRED_KEYS = (DatasetKey.CLIP_URI, DatasetKey.ANCHOR_TIMESTAMP_US,)
+    PRODUCED_KEYS = (DatasetKey.RAW_EGO_HISTORY,)
+
+    def process(self, data: dict) -> dict:
+        if data[DatasetKey.CLIP_URI] == "" or data[DatasetKey.ANCHOR_TIMESTAMP_US] is None:
             raise ValueError("topic_sync: requires clip_uri + anchor_timestamp_us (Lance index block)")
-        handle = ClipReader.instance().handle(ctx.clip_uri)
+        handle = ClipReader.instance().handle(data[DatasetKey.CLIP_URI])
         table = handle.ego_motion
 
         times_ns = np.asarray(table.column("timestamp_ns").to_pylist(), dtype=np.int64)
         order = np.argsort(times_ns)
         times_ns = times_ns[order]
 
-        anchor_ns = int(ctx.anchor_timestamp_us) * 1000
+        anchor_ns = int(data[DatasetKey.ANCHOR_TIMESTAMP_US]) * 1000
         query_ns = anchor_ns - self.stride_ns * np.arange(self.t_hist - 1, -1, -1, dtype=np.int64)
 
         state_cols = [name for name in table.column_names if name != "timestamp_ns"]
@@ -125,5 +128,5 @@ class TopicTimeSynchronizer(BasePreprocessor):
                 raise ValueError(f"topic_sync: unsupported rot6d_source_format {self.rot6d_source_format!r}")
             history = np.concatenate([history[:, :start], block, history[:, start + width :]], axis=1)
 
-        ctx.raw_ego_history = history  # [T_hist, D_state]
-        return ctx
+        data[DatasetKey.RAW_EGO_HISTORY] = history  # [T_hist, D_state]
+        return data

@@ -15,8 +15,8 @@ from typing import List, Optional
 
 import torch
 
-from openwam.contracts.data_contract import PipelineContext
 from openwam.dataloader.preprocessors.base import BasePreprocessor
+from openwam.dataloader.preprocessors.constant import DatasetKey
 
 __all__ = ["VLAPromptTokenizeProcessor"]
 
@@ -27,7 +27,7 @@ class VLAPromptTokenizeProcessor(BasePreprocessor):
     """``nav_instruction`` (+ state readout / camera tokens / cot_text) → token ids.
 
     Args:
-        tokenizer: HF-style tokenizer (``tokenizer(text)["input_ids"]``).
+        tokenizer: HF-style tokenizer (``tokenizer(text)[DatasetKey.INPUT_IDS]``).
         camera_tokens: optional token string(s) prepended as visual placeholders
             (expansion order is the configured camera order).
         use_state2str: prepend an ``EgoStateProcessor.state2str`` readout of
@@ -47,37 +47,46 @@ class VLAPromptTokenizeProcessor(BasePreprocessor):
         self.use_state2str = use_state2str
         self.state2str_fn = state2str_fn
 
-    def _build_prompt(self, ctx: PipelineContext) -> str:
+    REQUIRED_KEYS = ()
+    PRODUCED_KEYS = (DatasetKey.PROMPT, DatasetKey.INPUT_IDS, DatasetKey.ATTENTION_MASK, DatasetKey.VLM_LABELS,)
+
+    def _build_prompt(self, data: dict) -> str:
         parts: List[str] = []
         if self.camera_tokens:
             parts.append(self.camera_tokens)
         if self.use_state2str:
             if self.state2str_fn is None:
                 raise ValueError("vla_prompt: use_state2str=True requires state2str_fn")
-            if ctx.ego_state_tensor is not None:
-                parts.append(self.state2str_fn(ctx.ego_state_tensor.numpy()))
-        parts.append(ctx.nav_instruction)
+            if data.get(DatasetKey.EGO_STATE_TENSOR) is not None:
+                parts.append(self.state2str_fn(data[DatasetKey.EGO_STATE_TENSOR].numpy()))
+        parts.append(data.get(DatasetKey.NAV_INSTRUCTION, ""))
         return " ".join(p for p in parts if p)
 
-    def process(self, ctx: PipelineContext) -> PipelineContext:
-        if ctx.nav_instruction == "" and not self.camera_tokens:
-            return ctx  # pure world-model sample: no language path
-        prompt = self._build_prompt(ctx)
+    def process(self, data: dict) -> dict:
+        if data.get(DatasetKey.NAV_INSTRUCTION, "") == "" and not self.camera_tokens:
+            return data  # pure world-model sample: no language path
+        prompt = self._build_prompt(data)
+        if self.tokenizer is None:
+            # WAM raw-string path: no HF tokenizer — leave the assembled
+            # prompt for model-side text encode.
+            data[DatasetKey.PROMPT] = prompt
+            return data
         encoded = self.tokenizer(prompt)
-        input_ids = torch.as_tensor(encoded["input_ids"], dtype=torch.long)
+        input_ids = torch.as_tensor(encoded[DatasetKey.INPUT_IDS], dtype=torch.long)
 
-        if ctx.cot_text:
+        cot_text = data.get(DatasetKey.COT_TEXT)
+        if cot_text:
             cot_ids = torch.as_tensor(
-                self.tokenizer(" " + ctx.cot_text)["input_ids"], dtype=torch.long
+                self.tokenizer(" " + cot_text)[DatasetKey.INPUT_IDS], dtype=torch.long
             )
             input_ids = torch.cat([input_ids, cot_ids], dim=0)
             labels = input_ids.clone()
-            labels[: len(encoded["input_ids"])] = _LABEL_IGNORE  # supervise CoT only
+            labels[: len(encoded[DatasetKey.INPUT_IDS])] = _LABEL_IGNORE  # supervise CoT only
         else:
             labels = input_ids.clone()  # supervise the full prompt
 
-        ctx.prompt = None  # token path replaces the raw-string path
-        ctx.input_ids = input_ids
-        ctx.attention_mask = torch.ones_like(input_ids)
-        ctx.vlm_labels = labels
-        return ctx
+        data[DatasetKey.PROMPT] = None  # token path replaces the raw-string path
+        data[DatasetKey.INPUT_IDS] = input_ids
+        data[DatasetKey.ATTENTION_MASK] = torch.ones_like(input_ids)
+        data[DatasetKey.VLM_LABELS] = labels
+        return data

@@ -1,19 +1,21 @@
-"""Preprocessor pipeline + registry (spec_data_zh.md §5 infrastructure)."""
+"""Preprocessor pipeline + registry (spec_data_zh.md §5 infrastructure).
+
+Chain contract: processors run on a plain dict; REQUIRED/PRODUCED key
+declarations are validated at construction (a broken chain fails there, not
+as a silent None three stages later); consumed keys are popped.
+"""
 
 import pytest
 
 from openwam.contracts.config_schema import PreprocessorChainConfig, ProcessorSpec
-from openwam.contracts.data_contract import PipelineContext
 from openwam.dataloader.preprocessors import (
     PREPROCESSOR_REGISTRY,
+    BasePreprocessor,
     PreProcessorPipeline,
     build_preprocessor_chain,
     list_registered_preprocessors,
 )
-
-
-class _Mark(PipelineContext):
-    pass
+from openwam.dataloader.preprocessors.constant import DatasetKey
 
 
 def test_registry_has_five_builtins():
@@ -53,8 +55,37 @@ def test_unknown_processor_fails_fast():
 
 def test_direct_call_delegates_to_process(stats_path):
     proc = PREPROCESSOR_REGISTRY["ego_state"](stats_path=stats_path())
-    ctx = PipelineContext(sample_id="", clip_uri="c", anchor_timestamp_us=0, cam_frame_offsets={},
-                          source_name="d",
-                          raw_ego_history=[[0.0, 0.5, 1.0, 0.25], [1.0, 1.0, 1.0, 1.0]])
-    out = proc(ctx)  # __call__ path
-    assert out.ego_state_tensor.shape == (2, 4)
+    data = {DatasetKey.RAW_EGO_HISTORY: [[0.0, 0.5, 1.0, 0.25], [1.0, 1.0, 1.0, 1.0]]}
+    out = proc(data)  # __call__ path
+    assert out[DatasetKey.EGO_STATE_TENSOR].shape == (2, 4)
+    assert "raw_ego_history" not in out  # consumed keys are popped
+
+
+def test_chain_validates_required_keys_at_construction():
+    """A processor whose declared inputs no upstream stage produces must fail
+    at pipeline construction — never as a silent None mid-chain."""
+    class _NeedsGhost(BasePreprocessor):
+        REQUIRED_KEYS = ("ghost_key",)
+
+        def process(self, data):
+            return data
+
+    with pytest.raises(ValueError, match=r"requires key\(s\) \['ghost_key'\]"):
+        PreProcessorPipeline([_NeedsGhost()])
+
+
+def test_chain_accepts_dataset_seeded_and_upstream_keys(stats_path):
+    """Dataset-seeded keys (known_dataset_keys) and upstream PRODUCED_KEYS
+    both satisfy downstream declarations."""
+    class _Produce(BasePreprocessor):
+        REQUIRED_KEYS = ("clip_uri",)          # dataset-seeded
+        PRODUCED_KEYS = ("raw_ego_history",)
+
+        def process(self, data):
+            data[DatasetKey.RAW_EGO_HISTORY] = [[0.0] * 4]
+            return data
+
+    proc = PREPROCESSOR_REGISTRY["ego_state"](stats_path=stats_path())
+    p = PreProcessorPipeline([_Produce(), proc])  # ego_state needs raw_ego_history
+    out = p({DatasetKey.CLIP_URI: "c"})
+    assert out[DatasetKey.EGO_STATE_TENSOR].shape == (1, 4)

@@ -3,21 +3,24 @@
 import pytest
 
 from openwam.contracts.config_schema import PreprocessorChainConfig, ProcessorSpec
-from openwam.contracts.data_contract import PipelineContext
 from openwam.dataloader.preprocessors import PreProcessorPipeline
+from openwam.dataloader.preprocessors.constant import DatasetKey
 
 
 class StubTokenizer:
     """Whitespace tokenizer: stable ids per word."""
 
     def __call__(self, text):
-        return {"input_ids": [abs(hash(w)) % 1000 for w in text.split()]}
+        return {DatasetKey.INPUT_IDS: [abs(hash(w)) % 1000 for w in text.split()]}
 
 
-def make_ctx(nav="turn left", cot=None, ego=None):
-    return PipelineContext(sample_id="", clip_uri="", anchor_timestamp_us=0, cam_frame_offsets={},
-                           source_name="d", nav_instruction=nav, cot_text=cot,
-                           ego_state_tensor=ego)
+def make_data(nav="turn left", cot=None, ego=None):
+    data = {DatasetKey.SOURCE_NAME: "d", "nav_instruction": nav}
+    if cot is not None:
+        data[DatasetKey.COT_TEXT] = cot
+    if ego is not None:
+        data[DatasetKey.EGO_STATE_TENSOR] = ego
+    return data
 
 
 def build(**kwargs):
@@ -26,29 +29,39 @@ def build(**kwargs):
 
 
 def test_prompt_tokens_masked_when_cot_present():
-    out = build(camera_tokens="<CAM><CAM>").process(make_ctx(nav="turn left", cot="slow then turn"))
-    n_prompt = len(StubTokenizer()("<CAM><CAM> turn left")["input_ids"])
-    assert (out.vlm_labels[:n_prompt] == -100).all()   # prompt suppressed
-    assert (out.vlm_labels[n_prompt:] != -100).all()   # CoT supervised
-    assert out.prompt is None and out.input_ids is not None
-    assert (out.attention_mask == 1).all()
+    out = build(camera_tokens="<CAM><CAM>").process(make_data(nav="turn left", cot="slow then turn"))
+    n_prompt = len(StubTokenizer()("<CAM><CAM> turn left")[DatasetKey.INPUT_IDS])
+    assert (out[DatasetKey.VLM_LABELS][:n_prompt] == -100).all()   # prompt suppressed
+    assert (out[DatasetKey.VLM_LABELS][n_prompt:] != -100).all()   # CoT supervised
+    assert out[DatasetKey.PROMPT] is None and out[DatasetKey.INPUT_IDS] is not None
+    assert (out[DatasetKey.ATTENTION_MASK] == 1).all()
 
 
 def test_full_supervision_without_cot():
-    out = build().process(make_ctx(nav="go straight"))
-    assert (out.vlm_labels != -100).all()
+    out = build().process(make_data(nav="go straight"))
+    assert (out[DatasetKey.VLM_LABELS] != -100).all()
 
 
 def test_camera_tokens_alone_still_emit_stream():
-    out = build(camera_tokens="<CAM>").process(make_ctx(nav=""))
-    assert out.input_ids is not None
+    out = build(camera_tokens="<CAM>").process(make_data(nav=""))
+    assert out[DatasetKey.INPUT_IDS] is not None
 
 
 def test_no_language_passthrough():
-    out = build().process(make_ctx(nav=""))
-    assert out.input_ids is None and out.vlm_labels is None
+    out = build().process(make_data(nav=""))
+    assert "input_ids" not in out and "vlm_labels" not in out
 
 
 def test_state2str_requires_callable():
     with pytest.raises(ValueError, match="state2str_fn"):
-        build(use_state2str=True).process(make_ctx(nav="go", ego=None))
+        build(use_state2str=True).process(make_data(nav="go", ego=None))
+
+
+def test_tokenizer_none_builds_raw_prompt():
+    """tokenizer=None (WAM path): the assembled prompt string lands in the
+    dict for model-side text encode instead of crashing."""
+    out = PreProcessorPipeline.from_config(PreprocessorChainConfig(
+        chain=[ProcessorSpec(name="vla_prompt", kwargs={"tokenizer": None})])
+    ).process(make_data(nav="go straight"))
+    assert out[DatasetKey.PROMPT] == "go straight"
+    assert "input_ids" not in out

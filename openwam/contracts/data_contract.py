@@ -1,5 +1,10 @@
 """Data-side contracts: PipelineContext and ModelInputBatch (spec_data_zh.md §1.1).
 
+``PipelineContext`` is the MODEL-boundary product only. The preprocessor chain
+does NOT pass it around: processors run on a plain ``dict`` (their private
+transport — index keys, raw decoded slots, intermediates), and the dataset
+layer assembles this dataclass once, after the chain.
+
 Normative points:
 
 - Exactly ONE context class serves both data tracks (LeRobot robot domain and
@@ -22,60 +27,33 @@ from torch import Tensor
 
 @dataclass
 class PipelineContext:
-    """Mutable, chain-passed context. Exactly one training slice (one window of one clip)."""
+    """Model-boundary contract: exactly what one training slice hands to the
+    collate/model path. Produced by ``_assemble_context`` at the END of the
+    preprocessor chain; the chain itself runs on a plain dict (free-form
+    inter-processor transport — index keys, raw decoded slots, intermediates
+    live only there and never appear here). Exactly one context class serves
+    both data tracks; domain differences are expressed by *who fills a slot
+    and how*, never by extra types."""
 
-    # ── 1. Index metadata — SHARED, always required ──────────────────────────
-    #    Filled by the dataset layer (Lance row / LeRobot window adapter).
-
+    # ── Identity (collate / mixture logging / eval auditing) ─────────────────
     # Join key for logs / eval / resume auditing.
     sample_id: str
-    # Storage locator of the source clip. Only the decoder/reader dereferences it.
-    clip_uri: str
-    # Sync origin. Driving: anchor camera exposure time; robot: window start.
-    anchor_timestamp_us: int
-    # Per-camera frame indices to read — the complete read plan. Driving:
-    # precomputed at ingest into Lance. Robot: synthesized by the adapter. The
-    # decoder performs ZERO index math.
-    cam_frame_offsets: Dict[str, List[int]]
     # Which dataset/table this slice came from (mixture logging, per-source metrics).
     source_name: str
-    # Task instruction. "" only for pure world-model samples.
-    nav_instruction: str = ""
-
-    # ── 2. Optional metadata — SHARED ─────────────────────────────────────────
     # From weighters (constant / success_rate / progress_delta); 1.0 = plain BC.
     sample_weight: float = 1.0
-    # Filtering / curriculum / mixture stratification.
-    scene_tags: Optional[List[str]] = None
-    # Chain-of-thought target. Present ⇒ prompt processor builds vlm_labels.
-    cot_text: Optional[str] = None
 
-    # ── 3. Calibration & timing — DRIVING-ONLY ────────────────────────────────
-    # {cam: {"extrinsics": [4,4] cam->ego-rig, "intrinsics": [3,3]}}.
-    calib: Optional[Dict[str, Dict[str, np.ndarray]]] = None
-    # Real per-cam exposure stamps; consumed by the sync tolerance gate.
-    frame_timestamps_ns: Optional[Dict[str, List[int]]] = None
-
-    # ── 4. Raw decoded physical quantities — SHARED slots, per-track fillers ──
-    # {cam: [T_obs, H_cam, W_cam, 3] uint8} at NATIVE per-cam resolution.
-    raw_images: Optional[Dict[str, np.ndarray]] = None
-    # [T_hist, D_state] float32, ego-rig frame. Robot: T_hist=1 proprio.
-    raw_ego_history: Optional[np.ndarray] = None
-    # [T_pred, D_action] float32, ego-rig frame. Driving: future ego plan.
-    raw_gt_trajectory: Optional[np.ndarray] = None
-    # [T_pred] or [T_pred, D_action] bool; required whenever raw_gt_trajectory set.
-    raw_trajectory_valid_mask: Optional[np.ndarray] = None
-    # [T_obs] bool — observation-window frame validity (WAM loss masking). Track A
-    # readers emit it today ("video_mask"); driving windows are always full ⇒ None.
-    video_mask: Optional[np.ndarray] = None
-
-    # ── 5. Processed tensors — SHARED, produced by the preprocessor chain ─────
+    # ── Processed visuals (exactly one layout per chain) ─────────────────────
     # wam_canvas or qwen_vl_patch layout (see ModelInputBatch).
     pixel_values: Optional[Tensor] = None
     # standard_tensor mode, {cam: [T_obs, C, H_cam, W_cam]} at tier resolution.
     pixel_values_by_cam: Optional[Dict[str, Tensor]] = None
     # qwen_vl_patch only, [N_img, 3].
     image_grid_thw: Optional[Tensor] = None
+    # [T_obs] bool — observation-window frame validity (WAM loss masking).
+    video_mask: Optional[Tensor] = None
+
+    # ── Language (exactly one path: raw WAM string XOR tokenized VLA ids) ────
     # WAM path: raw string; model-side text encode.
     prompt: Optional[str] = None
     # VLA path (tokenized in the worker).
@@ -83,6 +61,8 @@ class PipelineContext:
     attention_mask: Optional[Tensor] = None
     # -100 on prompt tokens when cot_text present.
     vlm_labels: Optional[Tensor] = None
+
+    # ── Processed state / action ──────────────────────────────────────────────
     # [T_hist, D_enc] (T_hist=1 for robot proprio).
     ego_state_tensor: Optional[Tensor] = None
     # Per-dim validity of ego_state_tensor ([D] or [T_hist, D]). Track A readers

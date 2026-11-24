@@ -143,8 +143,7 @@ def test_pipeline_context_passthrough_untouched():
     """Track B path: ctx samples carry their own metadata; no dict tagging."""
     class CtxSource(Fake):
         def __getitem__(self, i):
-            return PipelineContext(sample_id=f"s{i}", clip_uri="c", anchor_timestamp_us=0,
-                                   cam_frame_offsets={}, source_name="drv")
+            return PipelineContext(sample_id=f"s{i}", source_name="drv")
 
     ds = IterMixtureDataset([CtxSource(8), Fake(8)], names=["drv", "rob"])
     WeightAnnealingSampler(ds, weight_start=[1.0, 1.0], weight_end=[1.0, 1.0],

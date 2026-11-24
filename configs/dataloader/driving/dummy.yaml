@@ -37,3 +37,8 @@ preprocessor_chain:
         mode: wam_canvas              # 3-cam composite canvas for the Wan bridge
         camera_layout: [cam_front, cam_left, cam_rear]
         canvas_size: [96, 128]        # [H, W], both %32 == 0
+    - name: vla_prompt                # tokenizer=null -> raw-string prompt (WAM text encode)
+      kwargs:
+        tokenizer: null
+        camera_tokens: null
+        use_state2str: false

@@ -18,10 +18,10 @@ from typing import List, Optional
 import numpy as np
 import torch
 
-from openwam.contracts.data_contract import PipelineContext
 from openwam.dataloader.preprocessors.base import BasePreprocessor
 from openwam.dataloader.utils.driving_stats import _MODE_TO_INTERNAL, load_dataset_statistics
 from openwam.dataloader.utils.normalization import apply_normalization
+from openwam.dataloader.preprocessors.constant import DatasetKey
 
 __all__ = ["EgoStateProcessor"]
 
@@ -63,35 +63,36 @@ class EgoStateProcessor(BasePreprocessor):
 
     # ----- training path -------------------------------------------------------
 
-    def process(self, ctx: PipelineContext) -> PipelineContext:
-        if ctx.raw_ego_history is not None:
+    REQUIRED_KEYS = ()
+    PRODUCED_KEYS = (DatasetKey.EGO_STATE_TENSOR, DatasetKey.GT_TRAJECTORY_NORM, DatasetKey.TRAJECTORY_MASK,)
+
+    def process(self, data: dict) -> dict:
+        # Raw slots are chain-internal transport: consumed via pop (a key left
+        # behind would let a downstream stage read stale raw data).
+        hist = data.pop(DatasetKey.RAW_EGO_HISTORY, None)
+        if hist is not None:
             hist = apply_normalization(
-                np.asarray(ctx.raw_ego_history, dtype=np.float32),
+                np.asarray(hist, dtype=np.float32),
                 self.stats["ego_state"],
                 self._internal_mode,
             )
             if self._fourier_num_bands > 0:
                 hist = _fourier_expand(hist, self._fourier_num_bands)
-            ctx.ego_state_tensor = torch.from_numpy(np.ascontiguousarray(hist))
+            data[DatasetKey.EGO_STATE_TENSOR] = torch.from_numpy(np.ascontiguousarray(hist))
 
-        if ctx.raw_gt_trajectory is not None:
+        traj = data.pop(DatasetKey.RAW_GT_TRAJECTORY, None)
+        if traj is not None:
             traj = apply_normalization(
-                np.asarray(ctx.raw_gt_trajectory, dtype=np.float32),
+                np.asarray(traj, dtype=np.float32),
                 self.stats["trajectory"],
                 self._internal_mode,
             )
-            ctx.gt_trajectory_norm = torch.from_numpy(np.ascontiguousarray(traj))
+            data[DatasetKey.GT_TRAJECTORY_NORM] = torch.from_numpy(np.ascontiguousarray(traj))
 
-        if ctx.raw_trajectory_valid_mask is not None:
-            ctx.trajectory_mask = torch.as_tensor(
-                np.asarray(ctx.raw_trajectory_valid_mask), dtype=torch.bool
-            )
-        # Raw slots are chain-internal: cleared once consumed (same hygiene as
-        # MultiViewImageProcessor clearing raw_images).
-        ctx.raw_ego_history = None
-        ctx.raw_gt_trajectory = None
-        ctx.raw_trajectory_valid_mask = None
-        return ctx
+        valid = data.pop(DatasetKey.RAW_TRAJECTORY_VALID_MASK, None)
+        if valid is not None:
+            data[DatasetKey.TRAJECTORY_MASK] = torch.as_tensor(np.asarray(valid), dtype=torch.bool)
+        return data
 
     # ----- deploy-side inverses (shared instance, spec §5 dual mode) -----------
 

@@ -8,10 +8,10 @@ import pytest
 import torch
 
 from openwam.contracts.config_schema import PreprocessorChainConfig, ProcessorSpec
-from openwam.contracts.data_contract import PipelineContext
 from openwam.dataloader.utils.clip_reader import ClipReader
 from openwam.dataloader.preprocessors import PreProcessorPipeline
 from tests.integration.conftest_driving import build_synthetic_clip
+from openwam.dataloader.preprocessors.constant import DatasetKey
 
 
 @pytest.fixture(scope="module")
@@ -30,15 +30,15 @@ def make_stats(storage, d_state=8):
     return str(path)
 
 
-def make_ctx(storage):
+def make_data(storage):
     ts = storage["ts"]
-    return PipelineContext(
-        sample_id="s0", clip_uri=str(storage["clip"]),
-        anchor_timestamp_us=int(ts[3]) // 1000 + 500,
-        cam_frame_offsets={"cam_front": [2, 3, 4, 5, 6, 7]}, source_name="ds",
-        raw_gt_trajectory=np.zeros((3, 3), dtype=np.float32),
-        raw_trajectory_valid_mask=np.ones(3, dtype=np.int8),
-    )
+    return {
+        DatasetKey.SAMPLE_ID: "s0", "clip_uri": str(storage["clip"]),
+        DatasetKey.ANCHOR_TIMESTAMP_US: int(ts[3]) // 1000 + 500,
+        DatasetKey.CAM_FRAME_OFFSETS: {"cam_front": [2, 3, 4, 5, 6, 7]}, "source_name": "ds",
+        DatasetKey.RAW_GT_TRAJECTORY: np.zeros((3, 3), dtype=np.float32),
+        DatasetKey.RAW_TRAJECTORY_VALID_MASK: np.ones(3, dtype=np.int8),
+    }
 
 
 def build_chain(storage):
@@ -54,27 +54,27 @@ def build_chain(storage):
 
 
 def test_chain_produces_all_processed_slots(storage):
-    out = build_chain(storage).process(make_ctx(storage))
-    assert out.raw_images is None and out.raw_ego_history is None  # consumed
-    assert out.pixel_values_by_cam["cam_front"].shape == (6, 3, 16, 24)
-    assert 0.0 <= float(out.pixel_values_by_cam["cam_front"].max()) <= 1.0
+    out = build_chain(storage).process(make_data(storage))
+    assert "raw_images" not in out and "raw_ego_history" not in out  # consumed (popped)
+    assert out[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"].shape == (6, 3, 16, 24)
+    assert 0.0 <= float(out[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"].max()) <= 1.0
     # D_state after quat->rot6d: speed + yaw_rate + 6 = 8
-    assert out.ego_state_tensor.shape == (3, 8)
-    assert out.gt_trajectory_norm.shape == (3, 3)
-    assert out.trajectory_mask.tolist() == [True, True, True]
+    assert out[DatasetKey.EGO_STATE_TENSOR].shape == (3, 8)
+    assert out[DatasetKey.GT_TRAJECTORY_NORM].shape == (3, 3)
+    assert out[DatasetKey.TRAJECTORY_MASK].tolist() == [True, True, True]
     # per-read-frame timestamps: T_obs entries, strictly ascending
-    assert out.frame_timestamps_ns.shape == (6,)
-    assert (out.frame_timestamps_ns[1:] > out.frame_timestamps_ns[:-1]).all()
+    assert out[DatasetKey.FRAME_TIMESTAMPS_NS].shape == (6,)
+    assert (out[DatasetKey.FRAME_TIMESTAMPS_NS][1:] > out[DatasetKey.FRAME_TIMESTAMPS_NS][:-1]).all()
 
 
 def test_topic_sync_interpolates_speed_at_anchor(storage):
-    out = build_chain(storage).process(make_ctx(storage))
+    out = build_chain(storage).process(make_data(storage))
     # anchor sits between topic rows 3/4 (speed 3.0-3.33); history queried at
     # -50ms steps -> strictly before the anchor, all inside [0, 10] pre-norm.
     # min_max (/10*2-1): speed block in [-1, 1]; identity quat -> rot6d
     # normalizes to [-0.8, -1, -1, -1, -0.8, -1].
-    assert np.allclose(out.ego_state_tensor.numpy()[0, 2:], [-0.8, -1, -1, -1, -0.8, -1], atol=1e-6)
-    assert -1.0 <= out.ego_state_tensor.numpy()[:, 0].max() <= 1.0
+    assert np.allclose(out[DatasetKey.EGO_STATE_TENSOR].numpy()[0, 2:], [-0.8, -1, -1, -1, -0.8, -1], atol=1e-6)
+    assert -1.0 <= out[DatasetKey.EGO_STATE_TENSOR].numpy()[:, 0].max() <= 1.0
 
 
 def test_tolerance_gate_error_policy(storage):
@@ -84,7 +84,7 @@ def test_tolerance_gate_error_policy(storage):
             "rot6d_source": "yaw_quat"}),
     ])
     with pytest.raises(ValueError, match="exceeds"):
-        PreProcessorPipeline.from_config(chain).process(make_ctx(storage))
+        PreProcessorPipeline.from_config(chain).process(make_data(storage))
 
 
 def test_clip_reader_lru_singleton(storage):

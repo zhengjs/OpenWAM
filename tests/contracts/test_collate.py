@@ -15,8 +15,7 @@ from openwam.contracts.collate import collate_pipeline_contexts
 
 
 def ctx(**overrides):
-    base = dict(sample_id="s", clip_uri="c", anchor_timestamp_us=0,
-                cam_frame_offsets={}, source_name="d")
+    base = dict(sample_id="s", source_name="d")
     base.update(overrides)
     return PipelineContext(**base)
 

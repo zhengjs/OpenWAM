@@ -52,16 +52,11 @@ def robot_sample_to_context(
         return torch.as_tensor(value)
 
     return PipelineContext(
-        # 1. Index metadata — synthetic bookkeeping; real decoding is reader-internal.
+        # Identity — synthetic bookkeeping; real decoding is reader-internal.
         sample_id=sample_id,
-        clip_uri=clip_uri,
-        anchor_timestamp_us=0,
-        cam_frame_offsets={},
         source_name=source_name,
-        nav_instruction=prompt,
-        # 2/3. Optional metadata, calibration & timing — Track A leaves them unset.
-        # 4. Raw slots — already consumed inside the reader; stay None.
-        # 5. Processed slots — direct field mapping (contract: processed slots are tensors).
+        # Processed slots — direct field mapping (contract: processed slots are
+        # tensors; index/raw plumbing never enters the model-boundary context).
         pixel_values=_video_to_canvas(sample["video"]),
         video_mask=_tensor(sample["video_mask"]),
         prompt=prompt,

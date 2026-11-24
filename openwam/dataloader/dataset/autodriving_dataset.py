@@ -30,6 +30,7 @@ from openwam.contracts.data_contract import PipelineContext
 from openwam.dataloader.dataset import BaseDataset
 from openwam.dataloader.preprocessors import PreProcessorPipeline
 from openwam.dataloader.utils.driving_stats import load_dataset_statistics
+from openwam.dataloader.preprocessors.constant import DatasetKey
 
 logger = logging.getLogger(__name__)
 
@@ -114,25 +115,51 @@ class AutoDrivingDataset(BaseDataset):
 
     def __getitem__(self, idx: int) -> PipelineContext:
         row = self._table.slice(int(idx), 1).to_pylist()[0]
-        ctx = PipelineContext(
-            sample_id=row["sample_id"],
-            clip_uri=row["clip_uri"],
-            anchor_timestamp_us=row["anchor_timestamp_us"],
-            cam_frame_offsets=dict(row["cam_frame_offsets"] or {}),
-            source_name=self._name,
-            nav_instruction=row["nav_instruction"] or "",
-            cot_text=row["cot_text"],
-            scene_tags=list(row["scene_tags"] or []),
-            sample_weight=float(row["sample_weight"] or 1.0),
-            calib=json.loads(_load_calib(row["clip_uri"])),
-            raw_gt_trajectory=np.asarray(row["gt_future_traj_ego"], dtype=np.float32).reshape(
+        data = self._row_to_data(row)
+        if self._chain is not None:
+            data = self._chain.process(data)
+        return self._assemble_context(data)
+
+    def _row_to_data(self, row: dict) -> dict:
+        """Lance row → the chain's initial dict (index keys + raw slots)."""
+        return {
+            DatasetKey.SAMPLE_ID: row[DatasetKey.SAMPLE_ID],
+            DatasetKey.CLIP_URI: row[DatasetKey.CLIP_URI],
+            DatasetKey.ANCHOR_TIMESTAMP_US: row[DatasetKey.ANCHOR_TIMESTAMP_US],
+            DatasetKey.CAM_FRAME_OFFSETS: dict(row[DatasetKey.CAM_FRAME_OFFSETS] or {}),
+            DatasetKey.SOURCE_NAME: self._name,
+            DatasetKey.NAV_INSTRUCTION: row[DatasetKey.NAV_INSTRUCTION] or "",
+            DatasetKey.COT_TEXT: row[DatasetKey.COT_TEXT],
+            DatasetKey.SCENE_TAGS: list(row[DatasetKey.SCENE_TAGS] or []),
+            DatasetKey.SAMPLE_WEIGHT: float(row[DatasetKey.SAMPLE_WEIGHT] or 1.0),
+            DatasetKey.CALIB: json.loads(_load_calib(row[DatasetKey.CLIP_URI])),
+            DatasetKey.RAW_GT_TRAJECTORY: np.asarray(row["gt_future_traj_ego"], dtype=np.float32).reshape(
                 self._t_pred, self._d_action
             ),
-            raw_trajectory_valid_mask=np.asarray(row["valid_mask"], dtype=np.int8),
+            DatasetKey.RAW_TRAJECTORY_VALID_MASK: np.asarray(row["valid_mask"], dtype=np.int8),
+        }
+
+    @staticmethod
+    def _assemble_context(data: dict) -> PipelineContext:
+        """Chain output dict → the model-boundary contract. Missing required
+        processed keys are a hard error (never a silent None downstream)."""
+        return PipelineContext(
+            sample_id=data[DatasetKey.SAMPLE_ID],
+            source_name=data[DatasetKey.SOURCE_NAME],
+            sample_weight=data.get(DatasetKey.SAMPLE_WEIGHT, 1.0),
+            pixel_values=data.get(DatasetKey.PIXEL_VALUES),
+            pixel_values_by_cam=data.get(DatasetKey.PIXEL_VALUES_BY_CAM),
+            image_grid_thw=data.get(DatasetKey.IMAGE_GRID_THW),
+            video_mask=data.get(DatasetKey.VIDEO_MASK),
+            prompt=data.get(DatasetKey.PROMPT),
+            input_ids=data.get(DatasetKey.INPUT_IDS),
+            attention_mask=data.get(DatasetKey.ATTENTION_MASK),
+            vlm_labels=data.get(DatasetKey.VLM_LABELS),
+            ego_state_tensor=data.get(DatasetKey.EGO_STATE_TENSOR),
+            ego_state_mask=data.get(DatasetKey.EGO_STATE_MASK),
+            gt_trajectory_norm=data.get(DatasetKey.GT_TRAJECTORY_NORM),
+            trajectory_mask=data.get(DatasetKey.TRAJECTORY_MASK),
         )
-        if self._chain is not None:
-            ctx = self._chain.process(ctx)
-        return ctx
 
     @property
     def action_dim(self) -> int:

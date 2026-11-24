@@ -65,7 +65,6 @@ def check_data_layer(configs_dir: Path) -> None:
         "ego_state_tensor": ctx.ego_state_tensor,
         "gt_trajectory_norm": ctx.gt_trajectory_norm,
         "trajectory_mask": ctx.trajectory_mask,
-        "frame_timestamps_ns": ctx.frame_timestamps_ns,
         "prompt": ctx.prompt,
     }
     print("[smoke 2/3] sample slots:")
