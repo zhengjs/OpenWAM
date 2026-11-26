@@ -16,9 +16,10 @@ from typing import Mapping
 import numpy as np
 import torch
 
-from openwam.contracts.data_contract import PipelineContext
+from openwam.contracts.collate import collate_pipeline_contexts
+from openwam.contracts.data_contract import ModelInputBatch, PipelineContext
 
-__all__ = ["robot_sample_to_context"]
+__all__ = ["collate_training_batch", "robot_sample_to_context"]
 
 
 def _video_to_canvas(video: list) -> torch.Tensor:
@@ -65,3 +66,22 @@ def robot_sample_to_context(
         gt_trajectory_norm=_tensor(sample["action"]),
         trajectory_mask=_tensor(sample["action_mask"]),
     )
+
+
+def collate_training_batch(batch, *, camera_order=None) -> ModelInputBatch:
+    """DataLoader ``collate_fn``: raw sample dicts and/or PipelineContexts ->
+    one ModelInputBatch.
+
+    Track A dict items are adapted via ``robot_sample_to_context`` HERE, i.e.
+    inside the DataLoader worker process — the model never sees raw samples.
+    Track B contexts pass straight to collation. The dict branch is interim:
+    it retires when the Track A worker-side pixel/tokenization chain lands
+    (spec_data_zh.md §3, contract-chain closure step 4).
+    """
+    ctxs = [
+        element
+        if isinstance(element, PipelineContext)
+        else robot_sample_to_context(element, source_name="robot")
+        for element in batch
+    ]
+    return collate_pipeline_contexts(ctxs, camera_order=camera_order)

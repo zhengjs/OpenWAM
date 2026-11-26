@@ -10,6 +10,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Optional
 
 import torch
+from PIL import Image
+from torch import Tensor
 
 if TYPE_CHECKING:
     from openwam.model.video_backbone.base import BlockLoopState
@@ -139,9 +141,20 @@ def resolve_bridge_layers(cfg: Any, *, num_layers: Optional[int] = None) -> tupl
     return bl
 
 
+def frame_tensor_to_pil(frame: Tensor) -> Image.Image:
+    """Bridge a canvas frame tensor to PIL — the exact inverse of the data
+    adapter's ``uint8 / 255`` (float32 in [0, 1]; ``x * 255`` round-trips to
+    the original bytes). Used where a tensor-batch path must feed a PIL-based
+    processor (VLM conditioning this round); requires the adapter's float32
+    [0, 1] layout."""
+    array = frame.detach().float().mul(255.0).round().to(torch.uint8).permute(1, 2, 0).cpu().numpy()
+    return Image.fromarray(array)
+
+
 __all__ = [
     "VAE_TEMPORAL_FACTOR",
     "compute_video_tokens_per_frame",
     "downsample_video_mask_to_latent",
+    "frame_tensor_to_pil",
     "resolve_bridge_layers",
 ]

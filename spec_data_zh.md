@@ -267,7 +267,11 @@ calib.json
 
 双模式:
 
-- **训练**:DataLoader worker 内跑配置链 → `contracts/collate.py` 组批。
+- **训练**:DataLoader worker 内跑配置链 → `contracts/collate.py` 组批。训练器的
+  `collate_fn` 为 `robot_data_adapter.collate_training_batch`:Track B 的
+  `PipelineContext` 直通组批;Track A 的原始样本字典在同一 worker 进程内经
+  `robot_sample_to_context` 现场适配(该分支随 Track A worker 侧像素/分词链
+  落地退役),两条轨都以 `ModelInputBatch` 进入模型入口。
 - **推理**:`InferenceProcessorPipeline.from_checkpoint(ckpt_dir)` 从冻结 `config.yaml`
   重建链,过滤 `is_training_only=True`(训练只用 `EgoStateProcessor`+`MultiViewImageProcessor`
   +`VLAPromptTokenizeProcessor`),把实时输入(`{cam: frame}` 字典、最新 ego 读数、指令)

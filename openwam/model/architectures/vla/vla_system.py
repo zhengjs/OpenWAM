@@ -11,7 +11,9 @@ One architecture for the whole VLA family: ``variant`` only decides the
 DEFAULTS preset (head type / connector / state routing / diffusion-step
 count); the actual conditioning flows through the registered connector
 (``configs/model/connector/*.yaml``), so new combinations are yaml work, not
-subclass work.
+subclass work. All entry points (``prepare_inputs`` / ``compute_loss`` /
+``predict_action``) are owned by :class:`BaseVLAArchitecture` — this class
+supplies only the preset table and the per-variant wiring hooks.
 
 Per-variant wiring (identical behavior to the legacy subclasses, verified by
 the loss-reproduction test):
@@ -27,29 +29,11 @@ groot            last_hidden_cross_attn DiT-B / DiT-L (FM)         head state en
 
 from __future__ import annotations
 
-from typing import Optional, Union
-
-import torch
-from torch import Tensor
+from typing import Optional
 
 from openwam.model.action_backbone.vla_heads import build_vla_action_head
-from openwam.model.architectures.connectors import build_connector
 from openwam.model.architectures.registry import register_architecture
-from openwam.model.architectures.vla.base_vla import (
-    BaseVLAArchitecture,
-    add_discretized_state_to_instruction,
-)
-
-
-def _global_token_mean(sum_ce: Tensor, n_tokens: Tensor) -> Tensor:
-    """Global token-sum CE normalization (§6.5, FluxVLA ``causal_lm`` pattern):
-    all-reduce (sum_ce, n_tokens) across ranks when distributed, then divide —
-    every rank gets the identical scalar, so long sequences on one rank don't
-    dominate per-rank gradients."""
-    total = torch.stack([sum_ce.float().reshape(()), n_tokens.float().reshape(())])
-    if torch.distributed.is_available() and torch.distributed.is_initialized():
-        torch.distributed.all_reduce(total)
-    return total[0] / total[1].clamp(min=1.0)
+from openwam.model.architectures.vla.base_vla import BaseVLAArchitecture, deep_merge_defaults
 
 
 class _VariantPreset:
@@ -188,7 +172,7 @@ class VLASystemArchitecture(BaseVLAArchitecture):
     """
 
     def __init__(self, cfg=None):
-        self._preset = None  # resolved in _resolve_variant before super().__init__
+        self._preset = None  # resolved before super().__init__ (hooks read it)
         if cfg is not None:
             variant = self._cfg_get(cfg, "variant", "oftp")
             if variant not in _VARIANTS:
@@ -196,7 +180,7 @@ class VLASystemArchitecture(BaseVLAArchitecture):
                     f"VLASystem variant must be one of {sorted(_VARIANTS)}, got '{variant}'"
                 )
             self._preset = _VARIANTS[variant]
-            cfg = self._deep_merge(self._preset.defaults, cfg)
+            cfg = deep_merge_defaults(self._preset.defaults, cfg)
         super().__init__(cfg)
         if cfg is None:
             return
@@ -214,33 +198,10 @@ class VLASystemArchitecture(BaseVLAArchitecture):
             if hasattr(self.connector, "action_token_id"):
                 self.connector.action_token_id = self.action_token_id
 
-    def _deep_merge(self, base: dict, override) -> dict:
-        from openwam.model.architectures.vla.base_vla import deep_merge_defaults
+    # --- Preset / wiring hooks ---
 
-        return deep_merge_defaults(base, override)
-
-    # --- Composition ---
-
-    def _init_vlm_backbone(self, cfg) -> None:
-        super()._init_vlm_backbone(cfg)
-        # Connector builds AFTER the VLM: its kwargs bind VLM shape fields at
-        # runtime (num_layers = VLM depth), mirroring the action head.
-        connector_name = self._cfg_get(cfg, "connector", None) or self._preset.connector
-        connector_kwargs = dict(self._cfg_get(cfg, "connector_kwargs", None) or {})
-        # VLM-aligned connector kwargs, resolved regardless of which connector
-        # the config picked (preset or override); only kwargs the connector
-        # actually accepts are passed (e.g. cross_attn takes none).
-        import inspect
-
-        from openwam.model.architectures.connectors.registry import CONNECTOR_REGISTRY
-
-        params = inspect.signature(CONNECTOR_REGISTRY[connector_name]).parameters
-        if "num_layers" in params and "num_layers" not in connector_kwargs:
-            connector_kwargs["num_layers"] = self.vlm_backbone.num_vl_layers
-        if "action_horizon" in params and "action_horizon" not in connector_kwargs:
-            head_cfg = self._cfg_get(cfg, "action_head", None)
-            connector_kwargs["action_horizon"] = self._cfg_get(head_cfg, "action_horizon", 8)
-        self.connector = build_connector(connector_name, **connector_kwargs)
+    def _default_connector(self) -> str:
+        return self._preset.connector
 
     def _init_action_head(self, cfg):
         model_type = self._expect_action_model_type(cfg, self._preset.head_type_allowed, self._preset.head_type)
@@ -265,110 +226,6 @@ class VLASystemArchitecture(BaseVLAArchitecture):
     def _num_last_layers(self) -> Optional[int]:
         # Route through the connector's declaration (single source of truth).
         return self.connector.required_backbone_layers
-
-    # --- Conditioning through the connector layer ---
-
-    def _coforward(self, examples: list[dict]) -> tuple[Tensor, Optional[Tensor]]:
-        """One encode, both legs (§6.5 single-backward rule): the action leg
-        through the connector/head, plus the optional language CE leg when
-        ``vlm_loss_weight > 0``. With the weight at 0 the VLM leg is skipped
-        entirely — RNG consumption is identical to the legacy single-leg path
-        (pinned by the loss-reproduction test)."""
-        hidden, attention_mask, vlm_inputs = self._encode(
-            examples, num_last_layers=self._num_last_layers()
-        )
-        times = self._repeated_diffusion_steps
-        actions = self._stack_actions(examples, self.action_horizon)
-        state = self._stack_state(examples, times)
-        if times > 1:
-            actions = actions.repeat(times, 1, 1)
-            hidden = self._repeat_context(hidden, times)
-            if attention_mask is not None:
-                attention_mask = attention_mask.repeat(times, 1).to(dtype=torch.bool)
-
-        cond = self._condition(hidden, attention_mask, vlm_inputs, times)
-        action_loss = self.action_backbone.compute_loss(
-            self._head_conditioning(cond),
-            actions,
-            state=state,
-            encoder_attention_mask=cond.condition_mask.to(dtype=torch.bool),
-        )
-
-        vlm_loss = None
-        if self.vlm_loss_weight > 0:
-            if not hasattr(self.vlm_backbone, "compute_vlm_loss"):
-                raise TypeError(
-                    f"vlm_loss_weight > 0 requires the VLM backbone to expose compute_vlm_loss; "
-                    f"got {type(self.vlm_backbone).__name__}"
-                )
-            sum_ce, n_tokens = self.vlm_backbone.compute_vlm_loss(
-                vlm_inputs, labels=vlm_inputs.get("vlm_labels")
-            )
-            vlm_loss = _global_token_mean(sum_ce, n_tokens)
-        return action_loss, vlm_loss
-
-    def _forward_loss(self, examples: list[dict]) -> Tensor:
-        """Base-class contract: action leg only (legacy trainer path)."""
-        return self._coforward(examples)[0]
-
-    def compute_loss(self, *, batch=None, lambda_action: float = 1.0, lambda_video: float = 0.0, **_):
-        """Trainer entry with the §6.5 composition:
-        ``total = lambda_action * action_loss + vlm_loss_weight * vlm_loss``
-        — a single tensor, ONE backward. ``loss_vlm`` rides the trainer dict
-        for logging."""
-        if batch is None:
-            raise ValueError("VLA compute_loss requires the dataset batch (via prepare_inputs).")
-        if isinstance(batch, dict):
-            batch = [batch]
-        action_loss, vlm_loss = self._coforward(self._to_examples(batch))
-        total = lambda_action * action_loss
-        if vlm_loss is not None:
-            total = total + self.vlm_loss_weight * vlm_loss
-        return {
-            "loss": total,
-            "loss_video": torch.tensor(0.0, device=total.device),
-            "loss_action": (lambda_action * action_loss).detach(),
-            **({"loss_vlm": vlm_loss.detach()} if vlm_loss is not None else {}),
-        }
-
-    def _predict(self, examples: list[dict]) -> Tensor:
-        hidden, attention_mask, vlm_inputs = self._encode(
-            examples, num_last_layers=self._num_last_layers()
-        )
-        state = self._stack_state(examples)
-        cond = self._condition(hidden, attention_mask, vlm_inputs, times=1)
-        if self._preset.connector == "last_hidden_tokens":
-            # MLP head takes only the gathered queries (no state/mask kwargs).
-            return self.action_backbone.predict_action(self._head_conditioning(cond))
-        return self.action_backbone.predict_action(
-            self._head_conditioning(cond),
-            state=state,
-            encoder_attention_mask=cond.condition_mask.to(dtype=torch.bool),
-        )
-
-    def _condition(self, hidden: Union[Tensor, list], attention_mask, vlm_inputs: dict, times: int):
-        """Package the backbone run through the connector into ConnectorOutput."""
-        from openwam.contracts.model_contract import BackboneOutput
-
-        if isinstance(hidden, list):
-            backbone_out = BackboneOutput(
-                last_hidden_state=hidden[-1],
-                context_mask=attention_mask.to(dtype=torch.bool) if attention_mask is not None
-                else torch.ones(hidden[-1].shape[:2], dtype=torch.bool),
-                hidden_states=hidden,
-            )
-        else:
-            backbone_out = BackboneOutput(
-                last_hidden_state=hidden,
-                context_mask=attention_mask.to(dtype=torch.bool) if attention_mask is not None
-                else torch.ones(hidden.shape[:2], dtype=torch.bool),
-            )
-        aux = {}
-        if "input_ids" in (vlm_inputs or {}):
-            aux["input_ids"] = vlm_inputs["input_ids"]
-            if times > 1:
-                aux["input_ids"] = aux["input_ids"].repeat(times, 1)
-        return self.connector(backbone_out, **aux)
 
     def _head_conditioning(self, cond):
         """Unpack ConnectorOutput into the head's per-type shape convention:

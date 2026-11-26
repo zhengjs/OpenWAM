@@ -8,7 +8,6 @@ vs 2-D action_is_pad. Uses a thin stub that supplies just the scheduler
 
 from __future__ import annotations
 
-import numpy as np
 import pytest
 import torch
 import torch.nn as nn
@@ -16,6 +15,7 @@ import torch.nn.functional as F
 
 import openwam.model.architectures.base as base_mod
 import openwam.model.architectures.utils.common as common_mod
+from openwam.contracts.data_contract import ModelInputBatch
 from openwam.model.action_backbone.base import ActionDiTBackbone, SharedActionBackbone
 from openwam.model.architectures.base import BaseWAMArchitecture
 from openwam.model.architectures.utils.common import downsample_video_mask_to_latent
@@ -554,19 +554,20 @@ def _make_arch_with_backbone(vb):
     return arch
 
 
-def _build_one_sample(num_frames=33, video_stride=4, valid_len=33):
-    """Construct a single-sample batch that prepare_inputs accepts."""
+def _build_one_batch(num_frames=33, video_stride=4, valid_len=33):
+    """Construct a contract batch that prepare_inputs accepts.
+
+    ``pixel_values`` content doesn't matter: the mock backbone's tensor entry
+    ignores it and emits its own latents/context."""
+    from openwam.contracts.data_contract import ModelInputBatch
+
     _, video_mask, _ = _build_masks(num_frames, video_stride, valid_len)
-    # `video` content doesn't matter: the mock backbone's preprocess_input_for_train
-    # ignores raw frames and emits its own latents/context. We use a small
-    # list so ``FirstFrameConditioningTransform`` still picks frame 0.
-    return {
-        "video": [np.zeros((1, 1, 3), dtype=np.uint8) for _ in range(num_frames)],
-        "prompt": "ignored",
-        "video_mask": video_mask,
-        "action": np.zeros((num_frames, 7), dtype=np.float32),
-        "action_mask": torch.ones(num_frames, dtype=torch.bool),
-    }
+    return ModelInputBatch(
+        pixel_values=torch.zeros(1, num_frames, 3, 8, 8),
+        video_mask=video_mask.unsqueeze(0),
+        gt_trajectory_norm=torch.zeros(1, num_frames, 7),
+        trajectory_mask=torch.ones(1, num_frames, dtype=torch.bool),
+    )
 
 
 class TestPrepareInputsSkipFirst:
@@ -581,7 +582,7 @@ class TestPrepareInputsSkipFirst:
             def needs_first_frame_skip(self) -> bool:
                 return needs_skip
 
-            def preprocess_input_for_train(self, *, frames=None, text=None, **kw):
+            def preprocess_input_for_train_from_batch(self, *, pixel_values=None, text=None, has_first_frame=False, **kw):
                 out = {
                     "input_latents": torch.randn(1, 16, 3, 8, 8),
                     "context": torch.randn(1, 4, self._dim),
@@ -602,7 +603,7 @@ class TestPrepareInputsSkipFirst:
         arch = _make_arch_with_backbone(vb)
         arch.set_training_runtime()
 
-        inputs = arch.prepare_inputs([_build_one_sample(num_frames=33, video_stride=4, valid_len=33)])
+        inputs = arch.prepare_inputs(_build_one_batch(num_frames=33, video_stride=4, valid_len=33))
 
         # 33 frames @ stride 4 → 9 latent slots; skip_first=True → 8 tail latents.
         assert "video_is_pad" in inputs
@@ -618,7 +619,7 @@ class TestPrepareInputsSkipFirst:
         arch = _make_arch_with_backbone(vb)
         arch.set_training_runtime()
 
-        inputs = arch.prepare_inputs([_build_one_sample(num_frames=33, video_stride=4, valid_len=33)])
+        inputs = arch.prepare_inputs(_build_one_batch(num_frames=33, video_stride=4, valid_len=33))
 
         assert "video_is_pad" in inputs
         # 33 frames @ stride 4 → 9 latent slots; skip_first=False → full 9.
@@ -640,7 +641,7 @@ class TestPrepareInputsSkipFirst:
         arch = _make_arch_with_backbone(vb)
         arch.set_training_runtime()
 
-        inputs = arch.prepare_inputs([_build_one_sample(num_frames=33, video_stride=4, valid_len=33)])
+        inputs = arch.prepare_inputs(_build_one_batch(num_frames=33, video_stride=4, valid_len=33))
 
         assert inputs["video_is_pad"].shape == (1, 2)
 
@@ -695,6 +696,9 @@ def test_C9_prepare_inputs_passes_backbone_temporal_factor(monkeypatch):
         temporal_compression = 2
         needs_first_frame_skip = False
 
+        def preprocess_input_for_train_from_batch(self, **kw):
+            return {"input_latents": torch.zeros(1, 4, 1, 8, 8)}
+
     class _ConcreteArch(base_mod.BaseWAMArchitecture):
         def forward(self, *args, **kwargs):  # pragma: no cover
             raise NotImplementedError
@@ -705,17 +709,12 @@ def test_C9_prepare_inputs_passes_backbone_temporal_factor(monkeypatch):
     arch._dtype = torch.float32
     arch._use_proprioception_context = False
 
-    # Bypass preprocess by stubbing it out — we only need the mask path.
-    arch.preprocess = lambda **kw: {"input_latents": torch.zeros(1, 4, 1, 8, 8)}
+    batch = ModelInputBatch(
+        pixel_values=torch.zeros(1, 9, 3, 8, 8),
+        video_mask=torch.ones(1, 9, dtype=torch.bool),  # 9-frame video, all valid
+    )
 
-    sample = {
-        "video": [],
-        "prompt": "",
-        "video_mask": torch.tensor([True] * 9, dtype=torch.bool),  # 9-frame video, all valid
-        "action": None,
-    }
-
-    arch.prepare_inputs([sample])
+    arch.prepare_inputs(batch)
     assert captured.get("temporal_factor") == 2, (
         f"BaseWAMArchitecture.prepare_inputs must forward backbone.temporal_compression "
         f"into downsample_video_mask_to_latent; got {captured.get('temporal_factor')}"

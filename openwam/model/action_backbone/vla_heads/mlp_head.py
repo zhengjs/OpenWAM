@@ -104,8 +104,16 @@ class L1RegressionActionHead(VLAActionHead):
     def action_horizon(self) -> int:
         return self._action_horizon
 
-    def predict_action(self, encoder_hidden_states: Tensor) -> Tensor:
-        """
+    def predict_action(
+        self,
+        encoder_hidden_states: Tensor,
+        *,
+        state: Optional[Tensor] = None,
+        encoder_attention_mask: Optional[Tensor] = None,
+    ) -> Tensor:
+        """``state`` / ``encoder_attention_mask`` ignored — the queries are
+        already gathered action-token embeddings.
+
         encoder_hidden_states: (B, chunk_len, hidden_dim)
         Returns: (B, chunk_len, action_dim)
         """

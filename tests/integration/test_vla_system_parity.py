@@ -100,7 +100,10 @@ def _batch():
             "video": [Image.fromarray(np.random.randint(0, 255, (16, 16, 3), dtype=np.uint8)) for _ in range(3)],
             "prompt": f"instruction {i}",
             "action": torch.randn(HORIZON + 2, ACTION_DIM),
+            "action_mask": torch.ones(HORIZON + 2, dtype=torch.bool),
             "proprio": torch.randn(1, STATE_DIM),
+            "proprio_mask": torch.ones(1, dtype=torch.bool),
+            "video_mask": torch.ones(3, dtype=torch.bool),
         }
         for i in range(B)
     ]
@@ -118,13 +121,14 @@ def _cfg(variant: str) -> dict:
 
 
 def _loss_of(variant: str) -> torch.Tensor:
+    from openwam.dataloader.utils.robot_data_adapter import collate_training_batch
     from openwam.model import build_architecture
 
     torch.manual_seed(42)
     arch = build_architecture("vla_system", _cfg(variant))
     arch._device = torch.device("cpu")
     arch._dtype = torch.float32
-    inputs = arch.prepare_inputs(_batch())
+    inputs = arch.prepare_inputs(collate_training_batch(_batch()))
     return arch.compute_loss(**inputs, lambda_action=1.0)["loss"]
 
 
@@ -135,8 +139,9 @@ def test_variant_loss_matches_pin(stub_vlm, variant):
 
 
 def test_registry_variants_all_resolve_to_vla_system():
-    from openwam.model import resolve_architecture_config
     from types import SimpleNamespace
+
+    from openwam.model import resolve_architecture_config
 
     for variant in ("system", "oftp", "pi", "groot"):
         cfg = SimpleNamespace(

@@ -18,6 +18,7 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from openwam.contracts.data_contract import ModelInputBatch
 from openwam.model.action_backbone.separate_action_dit import ActionDiT
 from openwam.model.architectures.base import BaseWAMArchitecture
 from openwam.model.architectures.registry import register_architecture
@@ -26,7 +27,7 @@ from openwam.model.architectures.tri_system.und_expert import (
     UnderstandingExpert,
     UnderstandingExpertConfig,
 )
-from openwam.model.architectures.utils.common import resolve_bridge_layers
+from openwam.model.architectures.utils.common import frame_tensor_to_pil, resolve_bridge_layers
 from openwam.model.architectures.utils.mask_modes import ACTION_SEES_VIDEO
 from openwam.model.compile_options import (
     compile_enabled,
@@ -254,44 +255,24 @@ class TriSystemJointSelfAttnArchitecture(BaseWAMArchitecture):
         if self.understanding_expert is not None:
             self.understanding_expert.to(dtype=dtype, device=device)
 
-    def _extract_first_image(self, sample: dict):
-        first_frame_image = sample.get("first_frame_image")
-        if isinstance(first_frame_image, list) and first_frame_image:
-            return first_frame_image[0]
-        if first_frame_image is not None:
-            return first_frame_image
-        video = sample.get("video")
-        if video is not None and len(video) > 0:
-            return video[0]
-        return None
-
-    def _collate_vlm_inputs(self, items: list[dict]) -> dict[str, torch.Tensor]:
-        return self.vlm_backbone.batch_vlm_inputs(items)
-
     @torch.no_grad()
-    def prepare_inputs(self, batch: list[dict]) -> dict:
-        if isinstance(batch, dict):
-            batch = [batch]
-        if not batch:
-            raise ValueError("tri_system.prepare_inputs: empty batch")
+    def prepare_inputs(self, batch: ModelInputBatch) -> dict:
+        """Contract batch → compute_loss inputs (+ VLM conditioning).
 
-        # FirstFrameConditioningTransform is applied by super().prepare_inputs() in place
-        # via its own pipeline transform instance; we read sample['first_frame_image']
-        # afterward.
+        The WAM tensor bridge (``super()``) handles visuals; the VLM
+        conditioning is computed here from the batch's raw prompts + first
+        canvas frame — the same source the wan tensor bridge slices ref_images
+        from. Raw-dict ingestion (with its sample-level ``vlm_inputs``
+        affordance) is retired with the WAM dict path.
+        """
+        if batch.prompt is None or batch.pixel_values is None or batch.image_grid_thw is not None:
+            raise NotImplementedError(
+                "tri_system consumes raw prompts + wam_canvas first frames; "
+                "tokenized input_ids / packed-pixel batches land with the data-chain phase."
+            )
         inputs = super().prepare_inputs(batch)
-        samples = batch  # super() mutates the dicts in place — same references.
-
-        provided = [sample.get("vlm_inputs") for sample in samples]
-        if all(item is not None for item in provided):
-            inputs["vlm_inputs"] = self._collate_vlm_inputs(provided)
-            return inputs
-        if any(item is not None for item in provided):
-            raise ValueError("Mixed vlm_inputs in tri-system batch: provide vlm_inputs for all samples or none.")
-
-        prompts = [sample["prompt"] for sample in samples]
-        images = [self._extract_first_image(sample) for sample in samples]
-        if any(image is None for image in images):
-            raise ValueError("tri_system requires sample['vlm_inputs'] or a first frame image/video[0].")
+        prompts = batch.prompt
+        images = [[frame_tensor_to_pil(batch.pixel_values[i, 0])] for i in range(len(prompts))]
         inputs["vlm_inputs"] = self.vlm_backbone.prepare_vlm_inputs(prompts, images)
         return inputs
 

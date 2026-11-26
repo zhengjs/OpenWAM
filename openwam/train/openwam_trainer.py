@@ -29,6 +29,8 @@ import os
 import torch
 from omegaconf import DictConfig
 
+from openwam.contracts.data_contract import ModelInputBatch
+from openwam.dataloader.utils.robot_data_adapter import collate_training_batch
 from openwam.train.utils.checkpointing import (
     compute_resume_position,
     finalize_keep_weights_only,
@@ -408,7 +410,7 @@ class OpenWAMTrainer:
             batch_size=batch_size,
             shuffle=shuffle,
             num_workers=int(t.dataset_num_workers),
-            collate_fn=list,
+            collate_fn=collate_training_batch,
             pin_memory=True,
         )
         if not shuffle:
@@ -553,8 +555,11 @@ class OpenWAMTrainer:
 
     # (9) Called each step in train()'s loop — joint video-action loss dict (total/video/action).
     def compute_loss(self, batch) -> dict:
-        """Compute joint video-action loss. Returns dict: total/video/action."""
-        if not isinstance(batch, list):
+        """Compute joint video-action loss. Returns dict: total/video/action.
+
+        ``batch`` is the contract ``ModelInputBatch`` produced by the
+        DataLoader's ``collate_training_batch``."""
+        if not isinstance(batch, (list, ModelInputBatch)):
             batch = [batch]
 
         inputs = self.architecture.prepare_inputs(batch)

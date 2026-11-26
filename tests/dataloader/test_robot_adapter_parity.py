@@ -22,8 +22,8 @@ import torch
 from PIL import Image
 
 from openwam.contracts.data_contract import ModelInputBatch
-from openwam.dataloader.utils.robot_data_adapter import robot_sample_to_context
 from openwam.dataloader.utils.normalization import NORM_EPS  # noqa: F401 (parity deps marker)
+from openwam.dataloader.utils.robot_data_adapter import robot_sample_to_context
 from openwam.model.video_backbone.wan.preprocess import preprocess_image
 
 T_OBS, H, W, ACTION_DIM, T_PRED = 4, 32, 48, 6, 3
@@ -107,3 +107,27 @@ def test_multi_sample_collate():
     s1["action"] = s1["action"][:, :4]
     with pytest.raises(ValueError, match="shapes differ"):
         collate_pipeline_contexts([c0, robot_sample_to_context(s1, source_name="b")])
+
+
+def test_collate_training_batch_wrapper():
+    """The DataLoader collate_fn: Track A dicts adapted in the worker, Track B
+    contexts pass through — one entry point for both data tracks."""
+    from openwam.contracts.collate import collate_pipeline_contexts
+    from openwam.dataloader.utils.robot_data_adapter import collate_training_batch
+
+    s0, s1 = make_sample(4), make_sample(5)
+    batch = collate_training_batch([s0, s1])
+
+    manual = collate_pipeline_contexts(
+        [robot_sample_to_context(s0, source_name="robot"), robot_sample_to_context(s1, source_name="robot")]
+    )
+    assert isinstance(batch, ModelInputBatch)
+    assert torch.equal(batch.pixel_values, manual.pixel_values)
+    assert torch.equal(batch.gt_trajectory_norm, manual.gt_trajectory_norm)
+    assert batch.prompt == [s0["prompt"], s1["prompt"]]
+
+    # Track B contexts reach collation untouched.
+    ctx = robot_sample_to_context(s1, source_name="driving")
+    assert torch.equal(
+        collate_training_batch([ctx]).gt_trajectory_norm[0], torch.from_numpy(s1["action"])
+    )

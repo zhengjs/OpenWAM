@@ -72,9 +72,9 @@ def check_data_layer(configs_dir: Path) -> None:
         shape = tuple(value.shape) if hasattr(value, "shape") else value
         print(f"    {name}: {shape}")
 
-    from openwam.contracts.collate import collate_pipeline_contexts
+    from openwam.dataloader.utils.robot_data_adapter import collate_training_batch
 
-    batch = collate_pipeline_contexts([dataset[0], dataset[1]])
+    batch = collate_training_batch([dataset[0], dataset[1]])
     print(f"[smoke 2/3] collated: pixel_values={tuple(batch.pixel_values.shape)}, "
           f"actions={tuple(batch.gt_trajectory_norm.shape)}, prompt={batch.prompt}")
 

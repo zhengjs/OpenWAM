@@ -1,9 +1,14 @@
 """``prepare_inputs`` collects per-sample ``proprio_mask`` alongside ``proprio``.
 
-The full ``prepare_inputs`` flow runs through ``video_backbone.preprocess_input_for_train``
+The full ``prepare_inputs`` flow runs through ``video_backbone.preprocess_input_for_train_from_batch``
 (real VAE / text encoder), which we don't want to spin up in a unit test.
-We test the proprio_mask collection by stubbing ``preprocess`` and the
-``_pipeline_transform_instance``, keeping the rest of the path real.
+We test the proprio_mask bridging on the contract batch path by stubbing the
+backbone's tensor entry, keeping the rest of the path real.
+
+Per-sample mask *reconciliation* (1-D/2-D promotion, mixed presence) is owned
+by ``contracts/collate.py`` since the dict path retired — these fixtures
+assemble contract batches directly, so the model-side bridge sees
+already-reconciled tensors.
 """
 
 from __future__ import annotations
@@ -11,14 +16,39 @@ from __future__ import annotations
 import pytest
 import torch
 
+from openwam.contracts.data_contract import ModelInputBatch
 from openwam.model.architectures.dual_system.joint_self_attn import (
     DualSystemSelfAttnArchitecture,
 )
 
 
-class _IdentityTransform:
-    def apply(self, sample):
-        return sample
+class _EmptyVideoBackbone:
+    """Tensor-entry stub: prepare_inputs only needs the mask/proprio bridges."""
+
+    needs_first_frame_skip = False
+    temporal_compression = 4
+
+    def preprocess_input_for_train_from_batch(self, **kw):
+        return {}
+
+
+def _make_stub_arch(stub_cls, *, state_dim: int = 20, text_dim: int = 16):
+    arch = stub_cls(state_dim=state_dim, text_dim=text_dim)
+    arch.video_backbone = _EmptyVideoBackbone()
+    return arch
+
+
+def _contract_batch(proprios, masks, state_dim: int = 20) -> ModelInputBatch:
+    """Assemble synthetic proprio rows into a contract batch (the adapter's
+    field mapping, inlined — these fixtures predate the adapter)."""
+    b = len(proprios)
+    return ModelInputBatch(
+        pixel_values=torch.zeros(b, 1, 3, 8, 8),
+        prompt=[""] * b,
+        ego_state_tensor=torch.stack(proprios),  # [B, 1, D]
+        ego_state_mask=torch.stack(masks),  # [B, 1]
+        gt_trajectory_norm=torch.zeros(b, 2, state_dim),
+    )
 
 
 class _StubArch(DualSystemSelfAttnArchitecture):
@@ -40,66 +70,24 @@ class _StubArch(DualSystemSelfAttnArchitecture):
         self._use_gradient_checkpointing_offload = False
         self._max_timestep_boundary = 1.0
         self._min_timestep_boundary = 0.0
-        self._pipeline_transform_instance = _IdentityTransform()
-
-    # Bypass the real video preprocess; tests only care about proprio_mask wiring.
-    def preprocess(self, **kwargs) -> dict:
-        return {}
-
-
-def _make_sample(*, proprio=None, proprio_mask=None, state_dim: int = 20):
-    if proprio is None:
-        proprio = torch.zeros(1, state_dim, dtype=torch.float32)
-    sample = {
-        "video": [],
-        "prompt": "",
-        "action": torch.zeros(2, state_dim, dtype=torch.float32),
-        # Omit action_mask / video_mask: those code paths reach into video_backbone
-        # (needs_first_frame_skip) which we don't stub here.
-        "action_mask": None,
-        "video_mask": None,
-        "proprio": proprio,
-    }
-    if proprio_mask is not None:
-        sample["proprio_mask"] = proprio_mask
-    return sample
 
 
 def test_collect_proprio_mask_from_samples():
     """Every sample carries proprio_mask -> inputs['proprio_mask'] shape (B, 1)."""
-    arch = _StubArch(state_dim=20, text_dim=16)
-    batch = [
-        _make_sample(proprio_mask=torch.ones(1, dtype=torch.bool)),
-        _make_sample(proprio_mask=torch.zeros(1, dtype=torch.bool)),
-        _make_sample(proprio_mask=torch.ones(1, dtype=torch.bool)),
-    ]
+    arch = _make_stub_arch(_StubArch, state_dim=20, text_dim=16)
+    batch = _contract_batch(
+        [torch.zeros(1, 20), torch.zeros(1, 20), torch.zeros(1, 20)],
+        [
+            torch.ones(1, dtype=torch.bool),
+            torch.zeros(1, dtype=torch.bool),
+            torch.ones(1, dtype=torch.bool),
+        ],
+    )
     inputs = arch.prepare_inputs(batch)
     assert "proprio_mask" in inputs
     assert inputs["proprio_mask"].shape == (3, 1)
     assert inputs["proprio_mask"].dtype == torch.bool
     assert inputs["proprio_mask"].squeeze(-1).tolist() == [True, False, True]
-
-
-def test_collect_proprio_mask_missing_fallback():
-    """Sample missing proprio_mask field -> auto-fills True."""
-    arch = _StubArch(state_dim=20, text_dim=16)
-    batch = [_make_sample(proprio_mask=None), _make_sample(proprio_mask=None)]
-    inputs = arch.prepare_inputs(batch)
-    assert inputs["proprio_mask"].shape == (2, 1)
-    assert inputs["proprio_mask"].all().item() is True
-
-
-def test_collect_proprio_mask_mixed_present_missing():
-    """Mixed batch: missing entries fall back to True, stack succeeds."""
-    arch = _StubArch(state_dim=20, text_dim=16)
-    batch = [
-        _make_sample(proprio_mask=torch.zeros(1, dtype=torch.bool)),
-        _make_sample(proprio_mask=None),
-        _make_sample(proprio_mask=torch.ones(1, dtype=torch.bool)),
-    ]
-    inputs = arch.prepare_inputs(batch)
-    assert inputs["proprio_mask"].shape == (3, 1)
-    assert inputs["proprio_mask"].squeeze(-1).tolist() == [False, True, True]
 
 
 # ==== from test_proprio_mask_gating.py ====
@@ -327,14 +315,15 @@ def test_mask_shape_mismatch_raises():
 # End-to-end routing of per-sample proprio_mask through the model layer.
 #
 # Asserts that a mixed [EgoDex-style mask=False, AgiBot-style mask=True] batch
-# gets a per-row proprio_mask collected by ``prepare_inputs`` and consumed by
+# gets a per-row proprio_mask bridged by ``prepare_inputs`` and consumed by
 # ``_append_proprio_context_token`` via ``pipeline_inputs['_proprio_sample_mask']``.
 #
-# We avoid spinning up a real video backbone by stubbing ``preprocess`` and the
-# sample-pipeline transform, and by driving the proprio path directly via
-# ``_append_proprio_context_token``. Backbones aren't needed for the per-sample
-# gating contract: prepare_inputs collects, compute_loss routes, the helper
-# consumes. Mid-pipeline behavior (video backbone forward) is out of scope.
+# We avoid spinning up a real video backbone by stubbing its tensor entry
+# (``preprocess_input_for_train_from_batch``), and drive the proprio path
+# directly via ``_append_proprio_context_token``. Backbones aren't needed for
+# the per-sample gating contract: prepare_inputs bridges, compute_loss routes,
+# the helper consumes. Mid-pipeline behavior (video backbone forward) is out
+# of scope.
 
 
 class _StubArch__collate(DualSystemSelfAttnArchitecture):
@@ -356,37 +345,17 @@ class _StubArch__collate(DualSystemSelfAttnArchitecture):
         self._use_gradient_checkpointing_offload = False
         self._max_timestep_boundary = 1.0
         self._min_timestep_boundary = 0.0
-        self._pipeline_transform_instance = _IdentityTransform()
-
-    def preprocess(self, **kwargs) -> dict:
-        return {}
 
 
-def _egodex_like_sample(state_dim: int = 20):
-    """Mirror the EgoDexDataset output contract for proprio fields."""
-    return {
-        "video": [],
-        "prompt": "",
-        "action": torch.zeros(2, state_dim, dtype=torch.float32),
-        "action_mask": None,
-        "video_mask": None,
-        "proprio": torch.zeros(1, state_dim, dtype=torch.float32),
-        "proprio_mask": torch.zeros(1, dtype=torch.bool),
-    }
-
-
-def _agibot_like_sample(state_dim: int = 20):
-    """Mirror the canonical proprio fields contract (real-valued proprio + mask)."""
+def _mixed_proprio_batch(*, solo_agibot: bool = False) -> ModelInputBatch:
+    """[EgoDex-style mask=False, AgiBot-style mask=True] contract batch;
+    ``solo_agibot`` keeps the AgiBot row only (grad-isolation reference)."""
     torch.manual_seed(7)
-    return {
-        "video": [],
-        "prompt": "",
-        "action": torch.randn(2, state_dim),
-        "action_mask": None,
-        "video_mask": None,
-        "proprio": torch.randn(1, state_dim),
-        "proprio_mask": torch.ones(1, dtype=torch.bool),
-    }
+    proprio = [torch.zeros(1, 20), torch.randn(1, 20)]
+    masks = [torch.zeros(1, dtype=torch.bool), torch.ones(1, dtype=torch.bool)]
+    if solo_agibot:
+        proprio, masks = proprio[1:], masks[1:]
+    return _contract_batch(proprio, masks)
 
 
 def _run_through_proprio_helper(arch: _StubArch__collate, inputs: dict, text_len: int = 4):
@@ -406,10 +375,10 @@ def _run_through_proprio_helper(arch: _StubArch__collate, inputs: dict, text_len
 
 
 def test_egodex_agibot_mixed_batch_end_to_end():
-    """Mixed [EgoDex, AgiBot] batch flows through prepare_inputs without error."""
-    arch = _StubArch__collate(state_dim=20, text_dim=16)
-    batch = [_egodex_like_sample(), _agibot_like_sample()]
-    inputs = arch.prepare_inputs(batch)
+    """Mixed [EgoDex(masked), AgiBot(live)] contract batch flows through
+    prepare_inputs without error."""
+    arch = _make_stub_arch(_StubArch__collate, state_dim=20, text_dim=16)
+    inputs = arch.prepare_inputs(_mixed_proprio_batch())
 
     # prepare_inputs squeezes (1, D) → (D,) per sample, so stacked → (B, D)
     assert inputs["proprio"].shape == (2, 20)
@@ -423,9 +392,8 @@ def test_egodex_agibot_mixed_batch_end_to_end():
 
 def test_mixed_batch_context_mask_last_two_match():
     """Last column of context_mask reflects per-sample proprio_mask."""
-    arch = _StubArch__collate(state_dim=20, text_dim=16)
-    batch = [_egodex_like_sample(), _agibot_like_sample()]
-    inputs = arch.prepare_inputs(batch)
+    arch = _make_stub_arch(_StubArch__collate, state_dim=20, text_dim=16)
+    inputs = arch.prepare_inputs(_mixed_proprio_batch())
     out = _run_through_proprio_helper(arch, inputs)
 
     assert out["context_mask"][:, -1].tolist() == [False, True]
@@ -443,9 +411,9 @@ def test_mixed_batch_context_mask_last_two_match():
 def test_mixed_batch_egodex_no_proprio_encoder_grad():
     """proprio_encoder.weight grad in mixed batch == grad from AgiBot-only batch."""
     # Mixed batch (EgoDex masked, AgiBot live)
-    arch_mixed = _StubArch__collate(state_dim=20, text_dim=16)
+    arch_mixed = _make_stub_arch(_StubArch__collate, state_dim=20, text_dim=16)
     arch_mixed.proprio_encoder.zero_grad(set_to_none=True)
-    inputs_mixed = arch_mixed.prepare_inputs([_egodex_like_sample(), _agibot_like_sample()])
+    inputs_mixed = arch_mixed.prepare_inputs(_mixed_proprio_batch())
     torch.manual_seed(0)
     pipeline_inputs_mixed = {
         "context": torch.randn(2, 4, arch_mixed.context_dim),
@@ -457,10 +425,10 @@ def test_mixed_batch_egodex_no_proprio_encoder_grad():
     g_mixed = arch_mixed.proprio_encoder.weight.grad.clone()
 
     # AgiBot-only reference, identical encoder init
-    arch_solo = _StubArch__collate(state_dim=20, text_dim=16)
+    arch_solo = _make_stub_arch(_StubArch__collate, state_dim=20, text_dim=16)
     arch_solo.proprio_encoder.load_state_dict(arch_mixed.proprio_encoder.state_dict())
     arch_solo.proprio_encoder.zero_grad(set_to_none=True)
-    inputs_solo = arch_solo.prepare_inputs([_agibot_like_sample()])
+    inputs_solo = arch_solo.prepare_inputs(_mixed_proprio_batch(solo_agibot=True))
     torch.manual_seed(0)
     ctx_full = torch.randn(2, 4, arch_solo.context_dim)
     pipeline_inputs_solo = {

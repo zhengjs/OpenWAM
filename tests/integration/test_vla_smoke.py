@@ -27,6 +27,7 @@ import pytest
 import torch
 from PIL import Image
 
+from openwam.dataloader.utils.robot_data_adapter import collate_training_batch
 from openwam.model.vlm_backbone.base import VlmBackbone
 
 B, SEQ, HIDDEN = 2, 12, 64
@@ -108,7 +109,10 @@ def _fake_batch(b: int, num_frames: int = 3) -> list[dict]:
                 "video": frames,
                 "prompt": f"instruction {i}",
                 "action": torch.randn(HORIZON + 2, ACTION_DIM),
+                "action_mask": torch.ones(HORIZON + 2, dtype=torch.bool),
                 "proprio": torch.randn(1, STATE_DIM),
+                "proprio_mask": torch.ones(1, dtype=torch.bool),
+                "video_mask": torch.ones(num_frames, dtype=torch.bool),
             }
         )
     return batch
@@ -170,7 +174,7 @@ def test_vla_compute_loss_backward(stub_vlm, variant):
     arch = _build_vla(variant, {"diffusion_model_cfg": {"num_layers": 2, "dropout": 0.0, "final_dropout": False}})
 
     batch = _fake_batch(B)
-    inputs = arch.prepare_inputs(batch)
+    inputs = arch.prepare_inputs(collate_training_batch(batch))
     # The trainer's action guard (openwam_trainer:561) must pass.
     assert inputs.get("actions") is not None
 
@@ -187,10 +191,10 @@ def test_vla_compute_loss_backward(stub_vlm, variant):
 def test_vla_last_horizon_slicing(stub_vlm):
     """Actions longer than the horizon are sliced to the last ``action_horizon``."""
     arch = _build_vla("oftp")
-    batch = _fake_batch(2)
-    stacked = arch._stack_actions(arch._to_examples(batch))
+    ctxs = arch._ingest(collate_training_batch(_fake_batch(2)))
+    stacked = arch._stack_actions(ctxs)
     assert stacked.shape == (2, HORIZON + 2, ACTION_DIM)
-    sliced = arch._stack_actions(arch._to_examples(batch), arch.action_horizon)
+    sliced = arch._stack_actions(ctxs, arch.action_horizon)
     assert sliced.shape == (2, HORIZON, ACTION_DIM)
     assert torch.allclose(sliced, stacked[:, -HORIZON:, :])
 
@@ -209,7 +213,7 @@ def test_vla_compute_loss_requires_batch(stub_vlm):
 @pytest.mark.parametrize("variant", ["oftp", "pi", "groot"])
 def test_vla_predict_action(stub_vlm, variant):
     arch = _build_vla(variant, {"diffusion_model_cfg": {"num_layers": 2, "dropout": 0.0, "final_dropout": False}})
-    out = arch.predict_action(_fake_batch(1))
+    out = arch.predict_action(collate_training_batch(_fake_batch(1)))
     assert out["actions"].shape == (1, HORIZON, ACTION_DIM)
     assert np.isfinite(out["actions"]).all()
 
@@ -220,13 +224,14 @@ def test_vla_predict_action_unnormalizes_with_normalizer(stub_vlm):
             return actions * 2.0
 
     arch = _build_vla("oftp")
-    arch.attach_normalizer(_Normalizer())
+    batch = collate_training_batch(_fake_batch(1))
     # predict_action's noise init is random — seed so both runs see identical noise.
     torch.manual_seed(123)
-    out = arch.predict_action(_fake_batch(1))
+    out = arch.predict_action(batch)
+    arch.attach_normalizer(_Normalizer())
     torch.manual_seed(123)
-    raw = arch._predict(arch._to_examples(_fake_batch(1))).detach().numpy()
-    assert np.allclose(out["actions"], raw * 2.0, rtol=1e-4)
+    raw = arch.predict_action(batch)
+    assert np.allclose(raw["actions"], out["actions"] * 2.0, rtol=1e-4)
 
 
 # ---------------------------------------------------------------------------

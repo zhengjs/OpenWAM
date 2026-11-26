@@ -279,7 +279,6 @@ class BaseArchitecture(ABC, nn.Module):
         if proprio is None:
             return None
 
-        import numpy as np
         import torch
 
         arr = np.asarray(proprio, dtype=np.float32)
@@ -908,200 +907,24 @@ class BaseWAMArchitecture(BaseArchitecture):
     # --- Training: preprocessing ---
 
     @torch.no_grad()
-    def preprocess(self, **kwargs) -> dict:
-        """Encode raw frames/text into latents + context for training.
-
-        Delegates to ``video_backbone.preprocess_input_for_train()``. External code
-        (trainer) should call this instead of touching video_backbone directly.
-        """
-        return self.video_backbone.preprocess_input_for_train(**kwargs)
-
-    @torch.no_grad()
     def prepare_inputs(self, batch) -> dict:
-        """Aggregate a list of dataset samples into a batched inputs dict.
+        """Contract batch → ``compute_loss`` inputs.
 
-        The returned dict is designed to be
-        unpacked directly into ``compute_loss`` via ``**inputs``.
-
-        Args:
-            batch: List of dataset samples (each a dict), or a collated
-                ``ModelInputBatch`` from the contract pipeline (adapter →
-                preprocessor chain → ``contracts.collate``). A single dict is
-                accepted as well and treated as a one-sample batch.
-
-        Returns:
-            Dict with all preprocessed video latents, text embeddings, action
-            tensors, masks, and forward-time flags ready for ``compute_loss``.
+        The only accepted form is the collated ``ModelInputBatch`` — the
+        product of the data pipeline (adapter / preprocessor chain →
+        ``contracts.collate`` via ``collate_training_batch``). Raw-dict
+        ingestion lived here historically and is retired: per-sample
+        adaptation belongs to the data layer. The returned dict unpacks
+        directly into ``compute_loss`` via ``**inputs``.
         """
-        from openwam.dataloader.utils.first_frame import FirstFrameConditioningTransform
         from openwam.model.architectures.utils.common import downsample_video_mask_to_latent
 
-        if isinstance(batch, dict):
-            batch = [batch]
-
-        if isinstance(batch, ModelInputBatch):
-            return self._prepare_model_batch(batch, downsample_video_mask_to_latent)
-
-        if not hasattr(self, "_pipeline_transform_instance"):
-            self._pipeline_transform_instance = FirstFrameConditioningTransform()
-        samples = [self._pipeline_transform_instance.apply(s) for s in batch]
-
-        if isinstance(batch, dict):
-            batch = [batch]
-
-        if not hasattr(self, "_pipeline_transform_instance"):
-            self._pipeline_transform_instance = FirstFrameConditioningTransform()
-        samples = [self._pipeline_transform_instance.apply(s) for s in batch]
-
-        _dtype = self.dtype
-        _device = self.device
-
-        all_frames: list = []
-        all_prompts: list = []
-        all_vace_videos: list = []
-        all_ref_images: list = []
-        all_actions: list = []
-        all_proprios: list = []
-        all_proprio_masks: list = []
-        all_action_masks: list = []
-        all_video_masks: list = []
-
-        for sample in samples:
-            all_frames.append(sample["video"])
-            all_prompts.append(sample["prompt"])
-            all_vace_videos.append(sample.get("vace_video"))
-            all_ref_images.append(sample.get("first_frame_image"))
-
-            action = sample.get("action")
-            if action is not None:
-                if isinstance(action, np.ndarray):
-                    action = torch.from_numpy(action)
-                action = action.to(dtype=_dtype, device=_device).unsqueeze(0)
-            all_actions.append(action)
-
-            # Carry proprio whenever the sample provides it — the main-stream
-            # proprio-context path consumes it downstream, so the bridge into
-            # ``inputs`` is not gated on a single consumer's flag.
-            proprio = sample.get("proprio")
-            if proprio is not None:
-                if isinstance(proprio, np.ndarray):
-                    proprio = torch.from_numpy(proprio)
-                proprio = proprio.to(dtype=_dtype, device=_device)
-                if proprio.ndim == 1:
-                    pass
-                elif proprio.ndim == 2 and proprio.shape[0] == 1:
-                    proprio = proprio[0]
-                else:
-                    raise ValueError(f"sample['proprio'] must be [D] or [1, D], got shape {tuple(proprio.shape)}")
-            all_proprios.append(proprio)
-
-            # Collect per-sample proprio_mask. Two accepted shapes:
-            #   * 1D ``(1,) bool`` — legacy "is the proprio token enabled".
-            #   * 2D ``(1, D) bool`` — per-dim mask; sample-level enable is
-            #     ``pmask.any(dim=-1)``. Used by RoboCOIN/EgoDex/RoboTwin/OXE
-            #     after the 2D mask migration.
-            # Default for readers that don't emit the field: all True (1,).
-            # (Mixed 1-D / 2-D ranks across a batch are reconciled just before
-            # the stack below, so the bare (1,) default is safe.)
-            pmask = sample.get("proprio_mask")
-            if pmask is None:
-                pmask = torch.ones(1, dtype=torch.bool)
-            else:
-                if isinstance(pmask, np.ndarray):
-                    pmask = torch.from_numpy(pmask)
-                pmask = pmask.to(dtype=torch.bool)
-                if pmask.ndim == 0:
-                    pmask = pmask.unsqueeze(0)
-            all_proprio_masks.append(pmask)
-
-            amask = sample.get("action_mask", None)
-            vmask = sample.get("video_mask", None)
-            if isinstance(amask, np.ndarray):
-                amask = torch.from_numpy(amask)
-            if isinstance(vmask, np.ndarray):
-                vmask = torch.from_numpy(vmask)
-            all_action_masks.append(amask)
-            all_video_masks.append(vmask)
-
-        ref_flags = [r is not None for r in all_ref_images]
-        if any(ref_flags) and not all(ref_flags):
-            raise ValueError("Mixed reference images in batch: all samples must be consistent.")
-
-        preprocessed = self.preprocess(
-            frames=all_frames,
-            text=all_prompts,
-            vace_videos=all_vace_videos,
-            ref_images=all_ref_images if ref_flags[0] else None,
-        )
-
-        action_data = torch.cat(all_actions, dim=0) if all_actions[0] is not None else None
-
-        inputs = {
-            **preprocessed,
-            "latents": None,
-            "cfg_scale": 1,
-            "cfg_merge": False,
-            "tiled": False,
-            "use_gradient_checkpointing": self._use_gradient_checkpointing,
-            "use_gradient_checkpointing_offload": self._use_gradient_checkpointing_offload,
-            "max_timestep_boundary": self._max_timestep_boundary,
-            "min_timestep_boundary": self._min_timestep_boundary,
-            "actions": action_data,
-        }
-
-        # Bridge proprio into inputs whenever the batch carries it (not gated on
-        # uses_proprioception): the main-stream proprio-context path reads
-        # inputs["proprio"]. Consumers that don't need it simply ignore it.
-        if all_proprios[0] is not None:
-            inputs["proprio"] = torch.stack(all_proprios, dim=0).contiguous()
-            # Reconcile mixed 1-D (1,) / 2-D (1, D) proprio_masks before stacking:
-            # promote any 1-D enable-flag to (1, D) (broadcasts the sample-level
-            # flag across all dims) so a batch mixing a 2-D reader mask with a
-            # 1-D default/external mask doesn't raise on rank mismatch. All-1-D
-            # and all-2-D batches are left untouched.
-            if len({m.ndim for m in all_proprio_masks}) > 1:
-                pdim = max((m.shape[-1] for m in all_proprio_masks if m.ndim == 2), default=1)
-                all_proprio_masks = [
-                    m if m.ndim == 2 else m.reshape(m.shape[0], 1).expand(m.shape[0], pdim) for m in all_proprio_masks
-                ]
-            inputs["proprio_mask"] = torch.stack(all_proprio_masks, dim=0).contiguous()
-
-        if all_action_masks[0] is not None:
-            inputs["action_is_pad"] = torch.stack([~m for m in all_action_masks], dim=0).to(device=_device)
-        if all_video_masks[0] is not None:
-            # ``latent[0]`` is a clean conditioning frame (and must be excluded
-            # from the loss mask) when either:
-            #   (a) the input batch carries ``first_frame_latents`` (Wan TI2V
-            #       / cosmos_predict25 TI2V — per-batch signal), in which case
-            #       ``base.compute_loss`` will clean-replace ``latents[:, :, 0:1]``
-            #       on every step; or
-            #   (b) the backbone's *configuration* always reserves ``latent[0]``
-            #       for conditioning (only TI2V via the
-            #       ``fuse_vae_embedding_in_latents`` / per-token-t=0 path
-            #       today).
-            # Wan I2V: side-channel ``y`` carries the first-frame reference;
-            # ``latent[0]`` itself is fully noised on both train and deploy
-            # and must be supervised — NOT in the skip list.
-            # Wan VACE: first-frame condition rides on ``vace_context``;
-            # video latents are fully noised, ``latent[0]`` enters the loss
-            # as a predicted frame. NOT in the skip list.
-            # CosmosPredict25 T2V: no first-frame conditioning at all — both
-            # signals off.
-            skip_first = inputs.get("first_frame_latents") is not None or self.video_backbone.needs_first_frame_skip
-            # Pass the backbone's temporal_compression so the tail-grouping
-            # divisor matches the actual latent-T produced by the encoder.
-            # The default 4 in ``downsample_video_mask_to_latent`` is the Wan
-            # VAE legacy; for V-JEPA / other encoders it would silently emit
-            # a wrong-length mask. See VideoBackbone.temporal_compression for
-            # the source-of-truth contract.
-            temporal_factor = int(self.video_backbone.temporal_compression)
-            latent_masks = [
-                downsample_video_mask_to_latent(~m, temporal_factor=temporal_factor, skip_first=skip_first)
-                for m in all_video_masks
-            ]
-            inputs["video_is_pad"] = torch.stack(latent_masks, dim=0).to(device=_device)
-
-        return inputs
+        if not isinstance(batch, ModelInputBatch):
+            raise TypeError(
+                "Training entries consume the contract batch (ModelInputBatch, "
+                f"via collate_training_batch); got {type(batch).__name__}."
+            )
+        return self._prepare_model_batch(batch, downsample_video_mask_to_latent)
 
     def _prepare_model_batch(self, batch: ModelInputBatch, downsample_video_mask_to_latent) -> dict:
         """``ModelInputBatch`` → compute_loss inputs. Tensor twin of the dict
@@ -1152,6 +975,24 @@ class BaseWAMArchitecture(BaseArchitecture):
         if batch.trajectory_mask is not None:
             inputs["action_is_pad"] = (~batch.trajectory_mask).to(device=_device)
         if batch.video_mask is not None:
+            # ``latent[0]`` is a clean conditioning frame (and must be excluded
+            # from the loss mask) when either:
+            #   (a) the input batch carries ``first_frame_latents`` (Wan TI2V
+            #       / cosmos_predict25 TI2V — per-batch signal), in which case
+            #       ``base.compute_loss`` will clean-replace ``latents[:, :, 0:1]``
+            #       on every step; or
+            #   (b) the backbone's *configuration* always reserves ``latent[0]``
+            #       for conditioning (only TI2V via the
+            #       ``fuse_vae_embedding_in_latents`` / per-token-t=0 path
+            #       today).
+            # Wan I2V: side-channel ``y`` carries the first-frame reference;
+            # ``latent[0]`` itself is fully noised on both train and deploy
+            # and must be supervised — NOT in the skip list.
+            # Wan VACE: first-frame condition rides on ``vace_context``;
+            # video latents are fully noised, ``latent[0]`` enters the loss
+            # as a predicted frame. NOT in the skip list.
+            # CosmosPredict25 T2V: no first-frame conditioning at all — both
+            # signals off.
             skip_first = (
                 inputs.get("first_frame_latents") is not None or video_backbone.needs_first_frame_skip
             )

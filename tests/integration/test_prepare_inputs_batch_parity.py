@@ -1,18 +1,17 @@
 """ModelInputBatch path parity (spec_data_zh.md §3 model-side gate).
 
-The dict path (``prepare_inputs(list[dict])``) and the tensor path
-(``prepare_inputs(ModelInputBatch)``) must produce BIT-IDENTICAL
-``compute_loss`` inputs. Two layers of evidence:
+The contract tensor path (``prepare_inputs(ModelInputBatch)``) must agree
+bit-for-bit with the PIL reference. Two layers of evidence:
 
 1. **Conversion parity** (pure functions, no model): the tensor entry's
    ``u8-recovery → (x*255)*(2/255)-1`` rescale reproduces
    ``wan_encode.preprocess_video``'s PIL conversion bit-for-bit.
-2. **Full-path parity** (fake wan holder, tiny real modules): both paths run
-   through the same ``Wan22Ti2v`` backbone on the same samples —
-   ``stacked_inputs`` / ``input_latents`` / ``context`` / TI2V
-   ``first_frame_latents`` / supervision bridges all compare bitwise. Loss
-   equality then follows: downstream ``compute_loss`` is the same code on the
-   same tensors (deterministic, seeded).
+2. **Full-path parity** (fake wan holder, tiny real modules): the batch path
+   runs through the same ``Wan22Ti2v`` backbone as the direct PIL reference
+   call (``preprocess_input_for_train`` — the engine the retired dict loop
+   also drove) — ``input_latents`` / ``context`` / TI2V
+   ``first_frame_latents`` compare bitwise, and the supervision bridges
+   (actions / proprio / masks) compare against directly computed expectations.
 """
 
 import torch
@@ -104,7 +103,6 @@ def make_samples(seed=0, n=2):
 
 
 def test_tensor_rescale_matches_pil_conversion_bitwise():
-    bb = _make_backbone()
     frames = make_samples(1)[0]["video"]
     pil_ref = wan_encode.preprocess_video(frames, dtype=torch.float32, device="cpu")  # [1,C,T,H,W]
 
@@ -119,14 +117,6 @@ def test_tensor_rescale_matches_pil_conversion_bitwise():
 import numpy as np  # noqa: E402
 
 
-def _shared_keys(d):
-    return {k: d[k] for k in (
-        "input_latents", "context", "seq_lens", "height", "width", "num_frames",
-        "fuse_vae_embedding_in_latents", "first_frame_latents",
-        "actions", "proprio", "proprio_mask", "action_is_pad", "video_is_pad",
-    )}
-
-
 def _assert_bitwise(a, b, path=""):
     if isinstance(a, torch.Tensor):
         assert a.dtype == b.dtype, path
@@ -139,14 +129,11 @@ def _assert_bitwise(a, b, path=""):
         assert a == b, path
 
 
-def test_prepare_inputs_dict_vs_model_input_batch_bitwise():
+def test_prepare_inputs_batch_matches_pil_reference_bitwise():
     bb = _make_backbone(ti2v=True)
 
     class Arch:
-        """Minimal stand-in exposing the contract bridge under test.
-
-        _prepare_model_batch is called directly; prepare_inputs via the real
-        BaseWAMArchitecture bound method."""
+        """Minimal stand-in exposing the contract bridge under test."""
 
         dtype = torch.float32
         device = torch.device("cpu")
@@ -156,26 +143,45 @@ def test_prepare_inputs_dict_vs_model_input_batch_bitwise():
         _min_timestep_boundary = 0.0
         video_backbone = bb
 
-        def preprocess(self, **kwargs):
-            return bb.preprocess_input_for_train(**kwargs)
-
-        prepare_inputs = WanBaseArch_prepare_inputs
-
     samples = make_samples(2, n=2)
-    old_inputs = prepare_inputs_unbound(Arch(), samples)
-
     ctxs = [robot_sample_to_context(s, source_name="robotwin") for s in samples]
     batch = collate_pipeline_contexts(ctxs)
     assert isinstance(batch, ModelInputBatch)
-    new_inputs = BaseWAMArchitecture._prepare_model_batch(Arch(), batch, _downsample)
+    inputs = BaseWAMArchitecture._prepare_model_batch(Arch(), batch, _downsample)
 
-    assert set(_shared_keys(old_inputs)) <= set(new_inputs)
-    for key in ("input_latents", "context", "first_frame_latents", "actions", "proprio"):
-        _assert_bitwise(old_inputs[key], new_inputs[key], key)
-    _assert_bitwise(old_inputs["seq_lens"], new_inputs["seq_lens"], "seq_lens")
-    _assert_bitwise(old_inputs["action_is_pad"], new_inputs["action_is_pad"], "action_is_pad")
-    _assert_bitwise(old_inputs["video_is_pad"], new_inputs["video_is_pad"], "video_is_pad")
-    assert old_inputs["fuse_vae_embedding_in_latents"] == new_inputs["fuse_vae_embedding_in_latents"]
+    # Backbone outputs vs the PIL reference: the same engine the retired dict
+    # loop drove, called directly.
+    reference = bb.preprocess_input_for_train(
+        frames=[s["video"] for s in samples],
+        text=[s["prompt"] for s in samples],
+        vace_videos=[None] * len(samples),
+        ref_images=[[s["video"][0]] for s in samples],
+    )
+    for key in ("input_latents", "context", "seq_lens", "first_frame_latents"):
+        _assert_bitwise(reference[key], inputs[key], key)
+    assert reference["fuse_vae_embedding_in_latents"] == inputs["fuse_vae_embedding_in_latents"]
+
+    # Supervision bridges vs directly computed expectations.
+    actions = torch.stack([torch.from_numpy(s["action"]) for s in samples])
+    _assert_bitwise(actions, inputs["actions"], "actions")
+    proprio = torch.stack([torch.from_numpy(s["proprio"][0]) for s in samples])
+    _assert_bitwise(proprio, inputs["proprio"], "proprio")
+    _assert_bitwise(
+        torch.stack([torch.from_numpy(s["proprio_mask"]) for s in samples]),
+        inputs["proprio_mask"], "proprio_mask",
+    )
+    action_is_pad = torch.stack([~torch.from_numpy(s["action_mask"]) for s in samples])
+    _assert_bitwise(action_is_pad, inputs["action_is_pad"], "action_is_pad")
+    # TI2V: first_frame_latents present → latent[0] is clean → skip_first=True.
+    video_is_pad = torch.stack([
+        _downsample(
+            ~torch.from_numpy(s["video_mask"]),
+            temporal_factor=int(bb.temporal_compression),
+            skip_first=True,
+        )
+        for s in samples
+    ])
+    _assert_bitwise(video_is_pad, inputs["video_is_pad"], "video_is_pad")
 
 
 def test_misaligned_tensor_input_is_config_error():
@@ -192,11 +198,3 @@ def test_misaligned_tensor_input_is_config_error():
 
 from openwam.model.architectures.base import BaseWAMArchitecture  # noqa: E402
 from openwam.model.architectures.utils.common import downsample_video_mask_to_latent as _downsample  # noqa: E402
-
-
-def prepare_inputs_unbound(arch, batch):
-    return BaseWAMArchitecture.prepare_inputs(arch, batch)
-
-
-def WanBaseArch_prepare_inputs(self, batch):  # noqa: N802 — alias used in Arch above
-    return BaseWAMArchitecture.prepare_inputs(self, batch)

@@ -14,6 +14,7 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 import torch
 
+from openwam.contracts.data_contract import PipelineContext
 from openwam.dataloader.dataset import BaseDataset
 
 logger = logging.getLogger(__name__)
@@ -300,6 +301,11 @@ class MixtureDataset(BaseDataset):
         di, si = self._index_map[idx]
         di, si = int(di), int(si)
         sample = self._datasets[di][si]
+
+        if isinstance(sample, PipelineContext):
+            # Contract items pass through untouched — collate consumes them
+            # directly (same rule as IterMixtureDataset).
+            return sample
 
         if not self._strict_action_dim:
             action_traj = sample.get("action")

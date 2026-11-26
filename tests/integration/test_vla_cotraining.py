@@ -15,7 +15,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from openwam.model.vlm_backbone.base import VlmBackbone
+from openwam.dataloader.utils.robot_data_adapter import collate_training_batch
 
 B, SEQ, HIDDEN = 2, 12, 64
 ACTION_DIM, HORIZON, STATE_DIM = 4, 3, 5
@@ -69,7 +69,10 @@ def _batch():
             "video": [Image.fromarray(np.random.randint(0, 255, (16, 16, 3), dtype=np.uint8)) for _ in range(3)],
             "prompt": f"instruction {i}",
             "action": torch.randn(HORIZON + 2, ACTION_DIM),
+            "action_mask": torch.ones(HORIZON + 2, dtype=torch.bool),
             "proprio": torch.randn(1, STATE_DIM),
+            "proprio_mask": torch.ones(1, dtype=torch.bool),
+            "video_mask": torch.ones(3, dtype=torch.bool),
         }
         for i in range(B)
     ]
@@ -98,7 +101,7 @@ def _build(**extra):
 
 def test_weight_zero_matches_action_only_and_no_vlm_key(cotrain_vlm):
     arch = _build(vlm_loss_weight=0.0)
-    out = arch.compute_loss(**arch.prepare_inputs(_batch()), lambda_action=1.0)
+    out = arch.compute_loss(**arch.prepare_inputs(collate_training_batch(_batch())), lambda_action=1.0)
     assert "loss_vlm" not in out
     torch.testing.assert_close(out["loss"], out["loss_action"], rtol=0.0, atol=0.0)
 
@@ -106,7 +109,7 @@ def test_weight_zero_matches_action_only_and_no_vlm_key(cotrain_vlm):
 def test_single_backward_composition_math(cotrain_vlm):
     w = 0.5
     arch = _build(vlm_loss_weight=w)
-    out = arch.compute_loss(**arch.prepare_inputs(_batch()), lambda_action=1.0)
+    out = arch.compute_loss(**arch.prepare_inputs(collate_training_batch(_batch())), lambda_action=1.0)
     assert "loss_vlm" in out
     # total = action + w * vlm — one tensor, one backward
     torch.testing.assert_close(
@@ -124,9 +127,9 @@ def test_ce_normalized_by_token_count(cotrain_vlm):
     """loss_vlm == sum_ce / n_tokens (local; distributed branch is a no-op
     outside torch.distributed init)."""
     arch = _build(vlm_loss_weight=1.0)
-    batch = _batch()
-    examples = arch._to_examples(batch)
-    _, _, vlm_inputs = arch._encode(examples, num_last_layers=arch._num_last_layers())
+    batch = collate_training_batch(_batch())
+    ctxs = arch._ingest(batch)
+    _, _, vlm_inputs = arch._encode(ctxs, num_last_layers=arch._num_last_layers())
     sum_ce, n_tokens = arch.vlm_backbone.compute_vlm_loss(vlm_inputs)
     expected = sum_ce / n_tokens
     out = arch.compute_loss(**arch.prepare_inputs(batch), lambda_action=1.0)

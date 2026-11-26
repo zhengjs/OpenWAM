@@ -680,6 +680,16 @@ def predict_trajectory(self, batch: ModelInputBatch) -> Tensor
 原样移入循环。`prepare_inputs`(GPU,no_grad)把 `pixel_values`/`prompt`
 桥接到 latent/上下文,与今天一致 — 它是 R2 边界的模型侧半边。
 
+**训练入口收敛(已完成)**:`prepare_inputs` 只接受 `ModelInputBatch`
+(数据端 `collate_training_batch` 产物);逐样本 dict 预处理循环
+(含 `FirstFrameConditioningTransform`)已退役——逐样本适配属数据层。
+随删的三个无生产依赖能力:`use_first_frame_as_reference=False`(跳过首帧
+条件化,configs 零使用)、训练侧 `vace_video` 注入(所有 reader 恒产 None;
+将来经契约字段 + `preprocess_input_for_train_from_batch` 的 `vace_videos`
+回归)、缺 `proprio_mask` 自动补 True(collate 的 all-or-none 硬规则取代)。
+wan 骨干的 PIL 入口 `preprocess_input_for_train` 保留,作为
+`tests/integration/test_prepare_inputs_batch_parity.py` 的位级参照腿。
+
 ### 6.2 WAM 系统
 
 `dual_system`(joint_cross_attn / joint_self_attn / idm)、`tri_system`、
@@ -702,7 +712,7 @@ Wan/Cosmos DiT 原生消费一个规则 latent 网格,因此适配器必须
 
 ### 6.3 `VLASystem` — 吸收而非重建
 
-VLA 家族**已存在**(`BaseVLAArchitecture`、`qwen_pi/oft/groot`,
+VLA 家族**已存在**(`BaseVLAArchitecture` + `vla_system`,
 头 MLP / FlowMatching-DiT / LayerwiseFM)。重构把隐式条件化逻辑提取为
 显式**连接器**层,使 YAML 组合变体而无需子类增殖:
 
@@ -716,6 +726,19 @@ VLA 家族**已存在**(`BaseVLAArchitecture`、`qwen_pi/oft/groot`,
 `ego_proj`(状态 → VLM 维;或配置时的状态即文本)+ `connector` + `action_head`
 (复用与 WAM **相同**的 FlowMatching 头家族 — 共享 `fm_components.py`)。
 绑定 VLM 的形状字段在运行时自动对齐(`configs/model/vla.yaml` 现有行为)。
+
+流程归属:三个入口(`prepare_inputs` / `compute_loss` / `predict_action`)
+为 `BaseVLAArchitecture` 的 final 方法;`vla_system` 只提供 variant 预设表与
+wiring hooks(头维度注入、prompt 后缀、条件化解包),不重写入口。输入侧**只
+消费 `ModelInputBatch`**(§3 契约):原始字典的现场适配完全在数据层
+(`collate_training_batch`,DataLoader worker 内),模型层零数据清洗;
+批携带 worker 侧分词的 `input_ids` 时快速失败——该分支随数据链阶段的
+worker 分词迁移启用。像素当前为**模型侧临时桥**:`pixel_values` 末帧
+张量 → PIL(`frame_tensor_to_pil`,适配器 `/255` 的精确逆,位级等价)喂
+`prepare_vlm_inputs`;worker 侧 qwen_vl_patch 像素迁移后该桥退役
+(迁移时一并消除整窗张量化、仅取末帧的冗余)。tri_system 的
+`prepare_inputs` 覆写同样接了契约批分支(prompt + canvas 首帧现算
+VLM 条件;遗留 dict 分支待 §6.1 收口后退役)。
 
 ### 6.4 FAST 头(词表内嵌,D4)
 

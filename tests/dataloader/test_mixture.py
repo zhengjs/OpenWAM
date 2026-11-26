@@ -13,6 +13,8 @@ import numpy as np
 import pytest
 import torch
 
+from openwam.contracts.data_contract import PipelineContext
+from openwam.dataloader.dataset import BaseDataset
 from openwam.dataloader.dataset import registry as registry_mod
 from openwam.dataloader.dataset.mixture_dataset import MixtureDataset
 from openwam.train.openwam_trainer import OpenWAMTrainer
@@ -641,3 +643,40 @@ class TestWeightAnnealing:
                 seed=1,
                 **kwargs,
             )
+
+
+# ---------------------------------------------------------------------------
+# Contract (PipelineContext) passthrough
+# ---------------------------------------------------------------------------
+
+
+class _CtxDataset(BaseDataset):
+    """Minimal Track-B-style dataset emitting PipelineContext items."""
+
+    def __init__(self, n: int, source_name: str = "ctx_source"):
+        self._n = n
+        self._source_name = source_name
+        self.action_dim = 4
+        self.normalization_stats = None
+
+    def __getitem__(self, idx: int) -> PipelineContext:
+        return PipelineContext(
+            sample_id=f"{self._source_name}-{idx}",
+            source_name=self._source_name,
+            gt_trajectory_norm=torch.zeros(2, self.action_dim),
+        )
+
+    def __len__(self) -> int:
+        return self._n
+
+
+class TestContextPassthrough:
+    def test_pipeline_context_items_pass_through_untouched(self):
+        ctx_ds = _CtxDataset(3)
+        m = MixtureDataset([ctx_ds], weights=[1.0], names=["ctx"])
+        sample = m[0]
+        assert isinstance(sample, PipelineContext)
+        assert sample.source_name == "ctx_source"
+        # No legacy dict tagging on contract items.
+        assert not hasattr(sample, "_dataset_index")
+        assert not hasattr(sample, "_dataset_name")
