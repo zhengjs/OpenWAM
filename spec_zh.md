@@ -42,12 +42,16 @@
 2. **纯张量模型图。** `nn.Module` 架构(`WAMDualSystem`、`WAMTriSystem`、
    `VLASystem`、…)只接受和返回张量(以及冻结的 dataclass 契约)。
    **边界澄清(重要):** PreProcessor 链负责视频解码、坐标变换、状态归一化、
-   图像缩放/分块、prompt 渲染与*分词* — 全部是 CPU worker 侧操作。GPU 侧编码器
-   **留在模型内部**:VAE/视觉编码器 latent 编码、冻结文本编码器嵌入(WAM)、
-   VLM 视觉前向(VLA)。因此 `ModelInputBatch` 携带**原始尺度归一化后的像素张量**,
-   且对 WAM 携带 **prompt 原始字符串列表**(如今天一样由冻结文本编码器在 GPU 上编码);
-   对 VLA 携带 `input_ids` / `attention_mask`(在 dataloader worker 中分词)。
-   VAE latent、文本嵌入与 VACE 条件化绝不放在 dataloader 侧。
+   图像缩放/裁剪与 prompt 组装(以及可选的 worker 侧分词)— 全部是模型无关的
+   CPU worker 侧操作。GPU 侧编码器与家族专属适配**留在模型内部**:VAE/视觉编码器
+   latent 编码、冻结文本编码器嵌入(WAM)、VLM 视觉分块打包/均值方差归一化与前向
+   (VLA 消费 `standard_tensor` 并在 GPU 上纯张量切分 `qwen_vl_patch`,零 PIL 转换)。
+   因此 `ModelInputBatch` 默认携带**按相机层级分辨率对齐后的通用像素张量**
+   (`pixel_values_by_cam`,或 Track A 的 `wam_canvas`),并对 WAM 携带 **prompt
+   原始字符串列表**;对 VLA 默认携带原始 `prompt`(由 VLM backbone 在批级/入口
+   按需分词与展开视觉占位符)或在长 CoT/FAST 协同训练时可选携带 worker 侧分词的
+   `input_ids` / `attention_mask` / `vlm_labels`(由模型配置注入 tokenizer,不硬编码
+   在数据集 yaml 中)。VAE latent、文本嵌入与 VACE 条件化绝不放在 dataloader 侧。
 3. **高复用 / 最小修改半径(DRY)。** 共享逻辑(归一化器、注意力掩码构建、
    损失聚合、Flow-Matching 组件、调度器)放在共享基类或 `*_components` 模块中
    (现有 `vla_heads/fm_components.py`、`action_backbone/components.py` 即为范例)。
@@ -336,15 +340,15 @@ class ModelInputBatch:
                        一个规则网格,零填充浪费。Tier-1 路径:
                        与今天的 backbone 不变即用。
       standard_tensor  pixel_values_by_cam {cam: [B, T_obs, C, H_cam, W_cam]}
-                       各相机张量保持自身层级分辨率 — 不上采样
-                       小相机;backbone 适配器逐相机分块并在
-                       token 级合并(§6.2)。
+                       **驾驶默认主路径(模型无关)**。各相机张量保持自身层级
+                       分辨率 — 不上采样小相机,不耦合具体 VLM 的 patch_size/
+                       mean/std;WAM 与 VLA 共享同一数据管线输出,各自在模型
+                       适配器层(GPU 纯张量算子)完成分块打包与 token 级合并(§6.2/§6.3)。
       qwen_vl_patch    pixel_values 按图像分块打包(数量可变);
-                       原生可变分辨率;image_grid_thw 记录每张图
-                       的 [T, H/patch, W/patch] — 零填充浪费。
-                       格式 = HF Qwen-VL 约定,与
-                       qwen3_vl_backbone.batch_vlm_inputs 字节兼容
-                       (§3.1 注)。
+                       原生可变分辨率;image_grid_thw 记录每张图的
+                       [T, H/patch, W/patch] — 零填充浪费。格式 = HF
+                       Qwen-VL 约定;仅作为可选特化模式(如批内样本相机集合
+                       异构)或由 Qwen3-VL GPU 适配器在模型侧内部生成(§3.1 注)。
     """
 
     # 视觉(按预处理器链,以上三种布局恰好其一):
@@ -616,8 +620,8 @@ class SystemOutput:
 | `MultiCamVideoDecoder` | 是 | 从 MP4 读取 `cam_frame_offsets` 帧。decord/PyAV,每 worker 单例句柄(10 workers × 11 相机不得炸句柄/RSS — 每 worker 有界 LRU)。颜色抖动(仅训练、时间一致)从 `transforms/video.py` 移到这里。 |
 | `TopicTimeSynchronizer` | 是 | 在相机曝光时间戳处插值 CAN/ego topics → ego-rig 坐标系的 `raw_ego_history` / `raw_gt_trajectory`(使用 `calib`)。插值类型、容差闸口、超闸策略(丢弃 vs 无效掩码)是配置字段;**默认值是未决项(§12 O1)**。旋转工具复用 `dataloader/utils/poses.py` / `rotation.py`(6D/四元数)。 |
 | `EgoStateProcessor` | 否 | 用 `dataset_statistics.json` 归一化历史/轨迹,可选 Fourier 嵌入 → `ego_state_tensor`、`gt_trajectory_norm`、`trajectory_mask`。提供 `denormalize_trajectory`。还提供 π0.5 风格的**状态即文本**渲染(来自 `vla/base_vla.py` 的 `state2str`),由 prompt 处理器消费。 |
-| `MultiViewImageProcessor` | 否 | 配置:`per_cam_resolution: {cam: [H, W]}`(驾驶层级:front > side > rear)+ `mode`。三种模式:`wam_canvas`(视图合成到一个画布,槽位尺寸跟随相机层级 — Track A 用现有 L 形,驾驶泛化为 7 槽)、`standard_tensor`(每相机张量 `{cam: [T_obs, C, H_cam, W_cam]}` 保持各自层级分辨率 — **不上采样**;合并进单一 token 流发生在模型侧,§6.2)、`qwen_vl_patch`(每相机缩放到其层级,Qwen 动态分辨率分块 + `image_grid_thw` — token 级合并在此原生)。缩放/归一化参数 checkpoint 冻结(§4.2)。 |
-| `VLAPromptTokenizeProcessor` | 否 | 渲染模板(导航指令、相机 token、可选状态即文本),分词 → `input_ids`/`attention_mask`,存在 `cot_text` 时构建 `-100` 掩码的 `vlm_labels`(协同训练,§6.5)。 |
+| `MultiViewImageProcessor` | 否 | 配置:`per_cam_resolution: {cam: [H, W]}`(驾驶层级:front > side > rear)+ `mode`。三种模式:`standard_tensor`(驾驶默认主路径,每相机通用张量 `{cam: [T_obs, C, H_cam, W_cam]}` 保持各自层级分辨率 — **不上采样**、不耦合特定 VLM 的 patch/mean/std;VLM 打包与多流合并均发生在模型侧,§6.2/§6.3)、`wam_canvas`(视图合成到一个画布,槽位尺寸跟随相机层级 — Track A 用现有 L 形,驾驶泛化为 7 槽)、`qwen_vl_patch`(可选特化模式:每相机按 Qwen `patch_size`/`temporal_patch_size`/`merge_size` 动态分块 + `image_grid_thw`,用于批内变相机集合等场景)。缩放/归一化参数 checkpoint 冻结(§4.2)。 |
+| `VLAPromptTokenizeProcessor` | 否 | 渲染模板(导航指令、相机 token、可选状态即文本)。默认 `tokenizer=null` 产出模型无关的 `prompt`(由模型侧按实际视觉 grid 动态展开占位符并批量分词);当开启 CoT/FAST 协同训练需要 `-100` 掩码 `vlm_labels` 时可选启用分词(tokenizer 与视觉 grid 参数由模型配置注入,不硬编码在数据集 yaml)。 |
 
 双模式管线:
 
@@ -731,13 +735,15 @@ VLA 家族**已存在**(`BaseVLAArchitecture` + `vla_system`,
 为 `BaseVLAArchitecture` 的 final 方法;`vla_system` 只提供 variant 预设表与
 wiring hooks(头维度注入、prompt 后缀、条件化解包),不重写入口。输入侧**只
 消费 `ModelInputBatch`**(§3 契约):原始字典的现场适配完全在数据层
-(`collate_training_batch`,DataLoader worker 内),模型层零数据清洗;
-批携带 worker 侧分词的 `input_ids` 时快速失败——该分支随数据链阶段的
-worker 分词迁移启用。像素当前为**模型侧临时桥**:`pixel_values` 末帧
-张量 → PIL(`frame_tensor_to_pil`,适配器 `/255` 的精确逆,位级等价)喂
-`prepare_vlm_inputs`;worker 侧 qwen_vl_patch 像素迁移后该桥退役
-(迁移时一并消除整窗张量化、仅取末帧的冗余)。tri_system 的
-`prepare_inputs` 覆写同样接了契约批分支(prompt + canvas 首帧现算
+(`collate_training_batch`,DataLoader worker 内),模型层零数据清洗。
+视觉侧规范路径为由 `standard_tensor`(`pixel_values_by_cam`)或 `wam_canvas`
+经模型侧 **GPU 纯张量适配器**直接归一化与切块打包(例如 Qwen3-VL 的
+mean/std + `temporal_patch_size=2` + `patch_size=16` + `merge_size=2`),并按
+静态每相机 grid 缓存展开 `<|image_pad|>` + 批分词(完全绕开 `frame_tensor_to_pil`
+与 HF ImageProcessor);同时兼容 worker 侧预打包的 `qwen_vl_patch` 与预分词
+`input_ids`(CoT/FAST 协同训练场景)。当前像素暂留的 `frame_tensor_to_pil`
+临时桥接将在 GPU 张量适配器落地后退役(一并消除整窗张量化、仅取末帧的冗余)。
+tri_system 的 `prepare_inputs` 覆写同样接了契约批分支(prompt + canvas 首帧现算
 VLM 条件;遗留 dict 分支待 §6.1 收口后退役)。
 
 ### 6.4 FAST 头(词表内嵌,D4)

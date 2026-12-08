@@ -155,3 +155,28 @@ def test_pipeline_context_passthrough_untouched():
             seen_ctx = True
             assert sample.source_name == "drv"
     assert seen_ctx
+
+
+def test_registry_mixture_and_iter_mixture_distinct(monkeypatch):
+    """Regression: ``mixture`` and ``iter_mixture`` must both resolve cleanly
+    via ``build_dataset`` without overwriting each other."""
+    from openwam.dataloader.dataset import registry as reg
+    from openwam.dataloader.dataset.mixture_dataset import MixtureDataset
+
+    assert reg.DATASET_REGISTRY["mixture"] is MixtureDataset
+    assert reg.DATASET_REGISTRY["iter_mixture"] is IterMixtureDataset
+
+    orig_build = reg.build_dataset
+
+    def _dispatch(cfg, split="train"):
+        t = cfg["type"] if isinstance(cfg, dict) else cfg.type
+        if t == "fake":
+            return Fake(6)
+        return orig_build(cfg, split=split)
+
+    monkeypatch.setattr(reg, "build_dataset", _dispatch)
+    m = orig_build({"type": "mixture", "datasets": {"a": {"type": "fake"}, "b": {"type": "fake"}}})
+    im = orig_build({"type": "iter_mixture", "datasets": {"a": {"type": "fake"}, "b": {"type": "fake"}}})
+    assert isinstance(m, MixtureDataset)
+    assert isinstance(im, IterMixtureDataset)
+    assert im.names == ["a", "b"]

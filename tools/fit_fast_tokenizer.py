@@ -12,11 +12,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 
-from openwam.dataloader.utils.fast_codec import fit_bpe, quantize_actions
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from openwam.dataloader.utils.fast_codec import fit_bpe, quantize_actions  # noqa: E402
 
 
 def digit_encode(u8: np.ndarray) -> list[bytes]:

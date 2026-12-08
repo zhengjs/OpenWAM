@@ -419,45 +419,7 @@ class MixtureDataset(BaseDataset):
                            pipeline (spec_data_zh §6.2), not here.
         """
 
-        from concurrent.futures import ThreadPoolExecutor
-
-        from openwam.dataloader.dataset.registry import build_dataset
         from openwam.dataloader.utils import get_cfg as _get
-
-        def _copy_with_default(cfg, key, value):
-            if value is None or _get(cfg, key) is not None:
-                return cfg
-            if hasattr(cfg, "items"):
-                copied = {k: v for k, v in cfg.items()}
-                copied[key] = value
-                return copied
-            copied = copy.copy(cfg)
-            setattr(copied, key, value)
-            return copied
-
-        def _normalize_entries(datasets_cfg):
-            """Return ``[(name, cfg), ...]`` preserving insertion order.
-
-            Detects dict-style (Hydra defaults composition) vs list-style
-            (legacy inline). For list-style, derives the name from the
-            ``type`` field with index fallback.
-            """
-
-            if datasets_cfg is None:
-                return []
-
-            if hasattr(datasets_cfg, "items") and hasattr(datasets_cfg, "keys") and not isinstance(datasets_cfg, list):
-                return [(str(name), c) for name, c in datasets_cfg.items()]
-            entries = []
-            seen = {}
-            for i, c in enumerate(datasets_cfg):
-                base = str(_get(c, "type", f"source_{i}"))
-
-                n = seen.get(base, 0)
-                seen[base] = n + 1
-                name = base if n == 0 else f"{base}_{n}"
-                entries.append((name, c))
-            return entries
 
         weight_strategy = _get(config, "weight_strategy", "proportional")
         valid_strategies = ("manual", "uniform", "inverse_size", "proportional", "annealed")
@@ -465,39 +427,8 @@ class MixtureDataset(BaseDataset):
             raise ValueError(
                 f"MixtureDataset: unknown weight_strategy={weight_strategy!r}. Valid options: {valid_strategies}."
             )
-        split_manifest = _get(config, "split_manifest")
 
-        mixture_seed = int(_get(config, "seed", 42))
-
-        all_entries = _normalize_entries(_get(config, "datasets"))
-        enabled_entries = []
-        for name, c in all_entries:
-            if _get(c, "enabled", True):
-                c = _copy_with_default(c, "split_manifest", split_manifest)
-                c = _copy_with_default(c, "seed", mixture_seed)
-                enabled_entries.append((name, c))
-            else:
-                logger.info(
-                    "MixtureDataset: skipping disabled sub-dataset '%s' (type=%s)",
-                    name,
-                    _get(c, "type", "?"),
-                )
-
-        enabled_names = [n for n, _ in enabled_entries]
-        enabled_cfgs = [c for _, c in enabled_entries]
-
-        shape_fields = ("num_frames", "video_stride", "height", "width")
-        for key in shape_fields:
-            present = [(n, _get(c, key)) for n, c in zip(enabled_names, enabled_cfgs) if _get(c, key) is not None]
-            uniq = set(v for _, v in present)
-            if len(uniq) > 1:
-                raise ValueError(f"MixtureDataset: enabled sub-sources must share the same '{key}', got {present}")
-
-        if not enabled_cfgs:
-            raise RuntimeError("MixtureDataset: all sub-datasets are disabled or failed to load")
-        n_workers = min(len(enabled_cfgs), 16)
-        with ThreadPoolExecutor(max_workers=n_workers) as pool:
-            sub_datasets = list(pool.map(lambda c: build_dataset(c, split=split), enabled_cfgs))
+        enabled_names, enabled_cfgs, sub_datasets = build_mixture_subdatasets(config, split=split)
 
         if weight_strategy == "uniform":
             weights = [1.0] * len(sub_datasets)
@@ -537,17 +468,99 @@ class MixtureDataset(BaseDataset):
                 anneal_kwargs["num_epochs"],
             )
 
-        try:
-            has_override_field = "action_dim_override" in config
-        except TypeError:
-            has_override_field = hasattr(config, "action_dim_override")
+        action_dim_override, strict_action_dim = resolve_action_dim_options(config)
 
         return cls(
             datasets=sub_datasets,
             weights=weights,
             seed=int(_get(config, "seed", 42)),
-            action_dim_override=_get(config, "action_dim_override") if has_override_field else None,
+            action_dim_override=action_dim_override,
             names=enabled_names,
-            strict_action_dim=not has_override_field,
+            strict_action_dim=strict_action_dim,
             **anneal_kwargs,
         )
+
+
+def resolve_action_dim_options(config) -> tuple[Optional[int], bool]:
+    """Return ``(action_dim_override, strict_action_dim)`` for mixture configs."""
+    from openwam.dataloader.utils import get_cfg as _get
+
+    try:
+        has_override_field = "action_dim_override" in config
+    except TypeError:
+        has_override_field = hasattr(config, "action_dim_override")
+    return (_get(config, "action_dim_override") if has_override_field else None, not has_override_field)
+
+
+def build_mixture_subdatasets(
+    config,
+    split: str = "train",
+    *,
+    enforce_shape_fields: bool = True,
+) -> tuple[List[str], list, List[BaseDataset]]:
+    """Shared sub-source resolution and parallel instantiation for mixture datasets."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from openwam.dataloader.dataset.registry import build_dataset
+    from openwam.dataloader.utils import get_cfg as _get
+
+    def _copy_with_default(cfg, key, value):
+        if value is None or _get(cfg, key) is not None:
+            return cfg
+        if hasattr(cfg, "items"):
+            copied = {k: v for k, v in cfg.items()}
+            copied[key] = value
+            return copied
+        copied = copy.copy(cfg)
+        setattr(copied, key, value)
+        return copied
+
+    def _normalize_entries(datasets_cfg):
+        if datasets_cfg is None:
+            return []
+        if hasattr(datasets_cfg, "items") and hasattr(datasets_cfg, "keys") and not isinstance(datasets_cfg, list):
+            return [(str(name), c) for name, c in datasets_cfg.items()]
+        entries = []
+        seen = {}
+        for i, c in enumerate(datasets_cfg):
+            base = str(_get(c, "type", f"source_{i}"))
+            n = seen.get(base, 0)
+            seen[base] = n + 1
+            name = base if n == 0 else f"{base}_{n}"
+            entries.append((name, c))
+        return entries
+
+    split_manifest = _get(config, "split_manifest")
+    mixture_seed = int(_get(config, "seed", 42))
+
+    all_entries = _normalize_entries(_get(config, "datasets"))
+    enabled_entries = []
+    for name, c in all_entries:
+        if _get(c, "enabled", True):
+            c = _copy_with_default(c, "split_manifest", split_manifest)
+            c = _copy_with_default(c, "seed", mixture_seed)
+            enabled_entries.append((name, c))
+        else:
+            logger.info(
+                "MixtureDataset: skipping disabled sub-dataset '%s' (type=%s)",
+                name,
+                _get(c, "type", "?"),
+            )
+
+    enabled_names = [n for n, _ in enabled_entries]
+    enabled_cfgs = [c for _, c in enabled_entries]
+
+    if enforce_shape_fields:
+        shape_fields = ("num_frames", "video_stride", "height", "width")
+        for key in shape_fields:
+            present = [(n, _get(c, key)) for n, c in zip(enabled_names, enabled_cfgs) if _get(c, key) is not None]
+            uniq = set(v for _, v in present)
+            if len(uniq) > 1:
+                raise ValueError(f"MixtureDataset: enabled sub-sources must share the same '{key}', got {present}")
+
+    if not enabled_cfgs:
+        raise RuntimeError("MixtureDataset: all sub-datasets are disabled or failed to load")
+    n_workers = min(len(enabled_cfgs), 16)
+    with ThreadPoolExecutor(max_workers=n_workers) as pool:
+        sub_datasets = list(pool.map(lambda c: build_dataset(c, split=split), enabled_cfgs))
+    return enabled_names, enabled_cfgs, sub_datasets

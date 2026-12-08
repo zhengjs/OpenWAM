@@ -22,11 +22,10 @@ chain:
 
   - name: multiview_image
     kwargs:
-      mode: qwen_vl_patch           # wam_canvas | standard_tensor | qwen_vl_patch
-      # wam_canvas: camera_layout: [cam_front, cam_left, cam_rear], canvas_size: [384, 320]
+      mode: standard_tensor         # standard_tensor (model-agnostic default) | wam_canvas | qwen_vl_patch
       # standard_tensor: per_cam_resolution: {cam_front: [H, W], ...}
-      patch_size: 14
-      merge_size: 2
+      # wam_canvas: camera_layout: [cam_front, cam_left, cam_rear], canvas_size: [384, 320]
+      # qwen_vl_patch: patch_size: 16, merge_size: 2 (matches Qwen3-VL when worker-packed)
 
   - name: vla_prompt
     kwargs:

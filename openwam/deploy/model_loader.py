@@ -79,11 +79,10 @@ def load_from_checkpoint_dir(
         ``(cfg, architecture)`` — the resolved config and architecture
         with all weights restored.
     """
-    # 1. Load config
-    config_path = os.path.join(ckpt_dir, "config.yaml")
-    if not os.path.exists(config_path):
-        raise FileNotFoundError(f"config.yaml not found in {ckpt_dir}")
-    cfg = OmegaConf.load(config_path)
+    # 1. Load frozen config
+    from openwam.train.config_freezer import load_frozen_config
+
+    cfg = load_frozen_config(ckpt_dir)
 
     # 2. Resolve checkpoint file
     if ckpt_name is not None:

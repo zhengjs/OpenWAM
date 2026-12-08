@@ -177,6 +177,25 @@ class IterMixtureDataset(BaseDataset):
             raise KeyError(f"IterMixtureDataset: no sub-dataset named '{name}'. Known: {self._names}") from None
         return self._datasets[idx]
 
+    @classmethod
+    def from_config(cls, config, split: str = "train") -> "IterMixtureDataset":
+        """Build an ``IterMixtureDataset`` from a mixture Hydra/dict config."""
+        from openwam.dataloader.dataset.mixture_dataset import (
+            build_mixture_subdatasets,
+            resolve_action_dim_options,
+        )
+
+        enabled_names, _, sub_datasets = build_mixture_subdatasets(
+            config, split=split, enforce_shape_fields=False
+        )
+        action_dim_override, strict_action_dim = resolve_action_dim_options(config)
+        return cls(
+            datasets=sub_datasets,
+            names=enabled_names,
+            strict_action_dim=strict_action_dim,
+            action_dim_override=action_dim_override,
+        )
+
 
 class WeightAnnealingSampler(Sampler[int]):
     """Plan owner: annealed dataset_index + per-source shared sample sequences.

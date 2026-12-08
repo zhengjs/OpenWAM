@@ -43,6 +43,8 @@ from pathlib import Path
 from omegaconf import OmegaConf
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]  # repo root (script lives in scripts/tools/)
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 CONFIGS_DIR = PROJECT_ROOT / "configs"
 EXPERIMENTS_DIR = CONFIGS_DIR / "experiment"
 

@@ -77,7 +77,7 @@ def _register_builtins():
     from openwam.dataloader.dataset.mixture_dataset import MixtureDataset
     from openwam.dataloader.dataset.iter_mixture_dataset import IterMixtureDataset
     register_dataset("mixture")(MixtureDataset)
-    register_dataset("mixture")(IterMixtureDataset)
+    register_dataset("iter_mixture")(IterMixtureDataset)
 
     from openwam.dataloader.dataset.robot.agibotworld_dataset import MultiAgiBotWorldDataset
     from openwam.dataloader.dataset.robot.ebench_dataset import EBenchDataset

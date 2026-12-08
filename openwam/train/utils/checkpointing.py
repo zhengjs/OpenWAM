@@ -20,18 +20,13 @@ _NORMALIZATION_SEMANTIC_KEYS = (
 
 
 def save_config(output_dir: str, cfg):
-    """Save Hydra DictConfig as config.yaml in the checkpoint directory.
+    """Save fully-resolved Hydra DictConfig as config.yaml (+ git_meta.json).
 
     Only written once (skipped if the file already exists).
     """
-    config_path = os.path.join(output_dir, "config.yaml")
-    if os.path.exists(config_path):
-        return
-    os.makedirs(output_dir, exist_ok=True)
-    from omegaconf import OmegaConf
+    from openwam.train.config_freezer import freeze_config
 
-    OmegaConf.save(cfg, config_path)
-    logger.info("Saved config to %s", config_path)
+    freeze_config(output_dir, cfg)
 
 
 def save_normalization_stats(output_dir: str, dataset) -> None:

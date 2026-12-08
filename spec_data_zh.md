@@ -62,10 +62,7 @@
 
 `collate_pipeline_contexts(ctxs, *, camera_order) -> ModelInputBatch`。规则(规范):
 
-- **视觉三布局互斥**:每个批恰好其一。`pixel_values`(wam_canvas 整批堆叠)、
-  `pixel_values_by_cam`(按相机逐相机堆叠)、`pixel_values`+`image_grid_thw`(qwen_vl_patch
-  沿 dim0 拼接三者 `image_grid_thw` 拼接)。三者同时非空或混合出现是硬错误;全空仅允许
-  合成/纯状态批。
+- **视觉三布局互斥**:每个批恰好其一。`pixel_values_by_cam`(standard_tensor,**驾驶默认主路径**,按相机逐相机堆叠,数据管线模型无关)、`pixel_values`(wam_canvas 整批堆叠)、`pixel_values`+`image_grid_thw`(qwen_vl_patch 可选特化模式,沿 dim0 拼接)。三者同时非空或混合出现是硬错误;全空仅允许合成/纯状态批。
 - **按相机堆叠**:`pixel_values_by_cam` 相机迭代序 = `camera_order` 参数(缺省取首样本
   插入序)。任一相机在任一样本缺失是硬错误,不是零填充。批内同相机形状必须一致。
 - **`image_grid_thw` 拼接**:`[N_img, 3]` 沿 dim0 跨帧/相机/批拼接,无 batch 维、无填充
@@ -262,8 +259,8 @@ calib.json
 | `MultiCamVideoDecoder` | 是 | `clip_uri`+`cam_frame_offsets` → `raw_images: {cam:[T_obs,H,W,3]uint8}` + `frame_timestamps_ns`(MP4 PTS)。decord/PyAV,每 worker 单例句柄 + 有界 LRU;颜色抖动(仅训练、时间一致)从 `transforms/video.py` 移入。 |
 | `TopicTimeSynchronizer` | 是 | `clip_uri`+`anchor_timestamp_us`+`frame_timestamps_ns`+`calib` → `raw_ego_history: [T_hist,D_state]`(在锚点插值 `ego_motion.parquet`,经 `calib` 变换到 ego-rig 系)。插值类型/容差阈值/超限策略是配置字段(§12 O1 默认值未决)。旋转工具复用 `utils/poses.py`(6D/四元数)。**注:`raw_gt_trajectory` 不在此时产生 —— 它已在 Lance 预计算(§4.4),本处理器只做历史插值(见 §7)。** |
 | `EgoStateProcessor` | 否 | `raw_ego_history`+`raw_gt_trajectory`+`raw_trajectory_valid_mask` → `ego_state_tensor`/`gt_trajectory_norm`/`trajectory_mask`。用 `dataset_statistics.json` 归一化,可选 Fourier 嵌入;提供 `denormalize_trajectory` + π0.5 风格 `state2str`(供 prompt 处理器)。 |
-| `MultiViewImageProcessor` | 否 | `raw_images` → 三布局之一(配置 `per_cam_resolution: {cam:[H,W]}` + `mode`):`wam_canvas`(视差合成到单画布,字段随层级)、`standard_tensor`(`{cam:[T_obs,C,H,W]}` 不上采样)、`qwen_vl_patch`(动态分辨率分块 + `image_grid_thw`)。缩放/归一化参数 checkpoint 冻结。合并进单 token 流在模型侧(§6.2),不在本处理器。 |
-| `VLAPromptTokenizeProcessor` | 否 | `nav_instruction`+相机 token(占位符展开顺序)+可选 `state2str`+`cot_text` → `input_ids`/`attention_mask`/`vlm_labels`(`cot_text` 存在时 prompt token 置 -100)。 |
+| `MultiViewImageProcessor` | 否 | `raw_images` → 三布局之一(配置 `per_cam_resolution: {cam:[H,W]}` + `mode`):`standard_tensor`(**驾驶默认主路径**,`{cam:[T_obs,C,H,W]}` 不上采样、不耦合具体 VLM 的 patch/mean/std,供 WAM 与 VLA 共享,模型侧 GPU 张量适配器各自完成分块/归一化/token 合并)、`wam_canvas`(视差合成到单画布,字段随层级)、`qwen_vl_patch`(可选特化模式:动态分辨率分块 + `image_grid_thw`)。缩放/归一化参数 checkpoint 冻结。 |
+| `VLAPromptTokenizeProcessor` | 否 | `nav_instruction`+相机 token+可选 `state2str`+`cot_text` → 默认 `tokenizer=null` 输出模型无关 `prompt`(由模型侧按视觉 grid 展开占位符并批分词);开启 CoT/FAST 协同训练时可选分词产出 `input_ids`/`attention_mask`/`vlm_labels`(`cot_text` 存在时 prompt token 置 -100,tokenizer 由模型配置注入)。 |
 
 双模式:
 

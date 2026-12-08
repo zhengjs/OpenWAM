@@ -27,6 +27,8 @@ import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 DEFAULT_STORAGE = PROJECT_ROOT / "outputs" / "dummy_driving_storage"
 
 
@@ -50,7 +52,6 @@ def check_data_layer(configs_dir: Path) -> None:
     """Stage 2: registry -> dataset -> preprocessor chain -> one sample."""
     from hydra import compose, initialize_config_dir
 
-    sys.path.insert(0, str(PROJECT_ROOT))
     with initialize_config_dir(config_dir=str(configs_dir), version_base=None):
         cfg = compose(config_name="train", overrides=["+experiment=wam_driving_smoke"])
 

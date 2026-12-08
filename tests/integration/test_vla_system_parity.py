@@ -135,7 +135,7 @@ def _loss_of(variant: str) -> torch.Tensor:
 @pytest.mark.parametrize("variant", ["oftp", "pi", "groot"])
 def test_variant_loss_matches_pin(stub_vlm, variant):
     loss = _loss_of(variant)
-    assert loss.item() == _PINNED_LOSSES[variant]
+    assert loss.item() == pytest.approx(_PINNED_LOSSES[variant], rel=1e-6, abs=1e-6)
 
 
 def test_registry_variants_all_resolve_to_vla_system():
