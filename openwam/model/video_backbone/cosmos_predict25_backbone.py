@@ -493,6 +493,18 @@ class CosmosPredict25VideoBackbone(VideoBackbone):
     def preprocess_input_for_train(self, *, frames=None, text=None, **kw) -> dict:
         return self._preprocess_input(frames=frames, text=text, **kw)
 
+    def preprocess_input_for_train_from_batch(
+        self, *, pixel_values, text, has_first_frame: bool = True, **kw
+    ) -> dict:
+        """Tensor-path twin consuming collated ``ModelInputBatch`` visuals
+        (``[B, T, C, H, W]`` in ``[0, 1]`` or uint8) without PIL round-trip."""
+        if pixel_values is None:
+            raise ValueError("CosmosPredict25 preprocess_input_for_train_from_batch requires pixel_values")
+        u8 = pixel_values.float() if pixel_values.dtype == torch.uint8 else pixel_values.float() * 255.0
+        frames_t = (u8 / 127.5 - 1.0).permute(0, 2, 1, 3, 4).contiguous()
+        ref = frames_t[:, :, :1] if has_first_frame else None
+        return self._preprocess_input(frames=frames_t, text=text, ref_images=ref, **kw)
+
     def _preprocess_input(
         self,
         *,
@@ -563,10 +575,13 @@ class CosmosPredict25VideoBackbone(VideoBackbone):
         # TI2V first-frame conditioning (activated by `ref_images`): VAE-encode
         # one reference frame per sample → `first_frame_latents` + LVG mask.
         ref_active = (
-            ref_images is not None
-            and isinstance(ref_images, (list, tuple))
-            and len(ref_images) > 0
-            and all(r is not None for r in ref_images)
+            torch.is_tensor(ref_images)
+            or (
+                ref_images is not None
+                and isinstance(ref_images, (list, tuple))
+                and len(ref_images) > 0
+                and all(r is not None for r in ref_images)
+            )
         )
         if ref_active:
             if self._vae_iface is None:
@@ -574,7 +589,11 @@ class CosmosPredict25VideoBackbone(VideoBackbone):
                     "CosmosPredict25VideoBackbone._preprocess_input received `ref_images` but no VAE is "
                     "configured. Set `video_backbone.vae: wan2pt1` to enable TI2V."
                 )
-            ref_clips = [r if isinstance(r, (list, tuple)) else [r] for r in ref_images]
+            ref_clips = (
+                ref_images
+                if torch.is_tensor(ref_images)
+                else [r if isinstance(r, (list, tuple)) else [r] for r in ref_images]
+            )
             first_frame_latents = self._encode_frames(ref_clips).to(
                 device=input_latents.device, dtype=input_latents.dtype
             )
@@ -608,10 +627,10 @@ class CosmosPredict25VideoBackbone(VideoBackbone):
         return context
 
     def _encode_frames(self, frames: Any) -> Tensor:
-        """PIL frames → bf16 ``(B, 16, T_lat, H/8, W/8)`` Wan2pt1 latents."""
+        """PIL frames or ``(B, 3, T, H, W)`` tensor in [-1, 1] → bf16 latents."""
         if self._vae_iface is None:
             raise RuntimeError("CosmosPredict25VideoBackbone._encode_frames called without a configured VAE.")
-        video = _pil_video_to_tensor(frames)
+        video = frames if torch.is_tensor(frames) else _pil_video_to_tensor(frames)
         video = video.to(device=_vae_device(self._vae_iface), dtype=torch.bfloat16)
         return self._vae_iface.encode(video)
 

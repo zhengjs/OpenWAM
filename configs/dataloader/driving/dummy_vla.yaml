@@ -1,0 +1,43 @@
+# Track B VLA debug config: synthetic storage + in-memory index, no lance
+# package and no real ingest needed. Uses ``standard_tensor`` mode with
+# heterogeneous camera resolutions so Qwen3-VL packing in model.prepare_inputs
+# is exercised end-to-end on both CPU and GPU.
+# Launch via:
+#   python scripts/tools/smoke_test.py --experiment vla_driving_smoke --direct
+type: dummy_clip
+
+dataset_dir: outputs/dummy_driving_storage   # auto-generated when missing
+dataset_name: dummy_clip
+stats_path: ${dataloader.dataset_dir}/dataset_statistics.json
+
+num_samples: 8
+scene_tags: null
+
+preprocessor_chain:
+  chain:
+    - name: multicam_decode
+      kwargs:
+        color_jitter: null
+        lru_size: 4
+    - name: topic_sync
+      kwargs:
+        t_hist: 3                     # == dummy stats T_hist
+        stride_us: 50000
+        tolerance_us: null
+        overflow: nearest
+        rot6d_source: yaw_quat        # quat -> rot6d: D_state = 2 + 6 = 8
+    - name: ego_state
+      kwargs:
+        stats_path: ${dataloader.stats_path}
+    - name: multiview_image
+      kwargs:
+        mode: standard_tensor         # per-camera heterogeneous tensors (worker model-agnostic)
+        per_cam_resolution:
+          cam_front: [64, 96]         # multiples of patch_size * merge_size = 32
+          cam_left: [32, 64]
+          cam_rear: [32, 64]
+    - name: vla_prompt
+      kwargs:
+        tokenizer: null               # raw-string prompt; VLM processor handles tokenization
+        camera_tokens: "<cam_front><cam_left><cam_rear>"
+        use_state2str: false

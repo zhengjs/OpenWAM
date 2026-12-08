@@ -57,6 +57,24 @@ from openwam.train.utils.training_utils import (
 logger = logging.getLogger(__name__)
 
 
+def _apply_debug_num_layers(model_cfg, num_layers: int) -> None:
+    """Truncate transformer depth in-place on model_cfg before architecture build."""
+    from omegaconf import OmegaConf
+
+    n = int(num_layers)
+    vlm_cfg = cfg_get(model_cfg, "vlm_backbone", None)
+    if vlm_cfg is not None:
+        if isinstance(vlm_cfg, DictConfig):
+            OmegaConf.set_struct(vlm_cfg, False)
+        vlm_cfg["num_hidden_layers"] = n
+    for branch_key in ("connector", "action_backbone"):
+        branch_cfg = cfg_get(model_cfg, branch_key, None)
+        if branch_cfg is not None and cfg_get(branch_cfg, "num_layers", None) is not None:
+            if isinstance(branch_cfg, DictConfig):
+                OmegaConf.set_struct(branch_cfg, False)
+            branch_cfg["num_layers"] = min(int(branch_cfg["num_layers"]), n)
+
+
 class OpenWAMTrainer:
     """Joint video-action trainer for OpenWAM. See module docstring for call order.
 
@@ -65,6 +83,8 @@ class OpenWAMTrainer:
         accelerator: HuggingFace Accelerator instance.
         dataset: Training dataset (used for action stats loading).
     """
+
+    _active_sampler = None
 
     # (1) Constructor — seed -> build architecture -> freeze -> init schedulers -> param report.
     def __init__(self, cfg: DictConfig, accelerator=None, dataset=None):
@@ -131,6 +151,9 @@ class OpenWAMTrainer:
                 warn_live_model_cfg_ignored(ckpt_cfg, cfg, self._ckpt_source_dir)
                 propagate_component_specs(ckpt_cfg, cfg)
         else:
+            debug_num_layers = cfg_get(t, "debug_num_layers", None)
+            if debug_num_layers is not None:
+                _apply_debug_num_layers(m, int(debug_num_layers))
             resolved_arch = resolve_architecture_config(m)
             self.architecture = build_architecture(resolved_arch.registry_name, resolved_arch.params)
         logger.info(
@@ -142,9 +165,17 @@ class OpenWAMTrainer:
 
         # Device placement: skip .to(device) when initialize_model_on_cpu and a real
         # training Accelerator is present — DeepSpeed's prepare() then handles the move.
+        # On CPU-only hosts keep float32 so ops without bf16 CPU kernels don't fail.
         _init_on_cpu = bool(t.get("initialize_model_on_cpu", False))
+        _on_cpu = not torch.cuda.is_available() or (
+            self.accelerator is not None and self.accelerator.device.type == "cpu"
+        )
         if not (_init_on_cpu and self.accelerator is not None):
-            self.architecture.set_dtype_device(self.architecture.dtype, self.architecture.device)
+            target_device = torch.device("cpu") if _on_cpu else self.architecture.device
+            target_dtype = torch.float32 if _on_cpu else self.architecture.dtype
+            self.architecture.set_dtype_device(target_dtype, target_device)
+
+        self._active_sampler = None
 
         # --- Freeze: declared per-architecture in the model yaml (freeze:);
         # freeze_modules silently skips paths absent on a given architecture.
@@ -190,9 +221,9 @@ class OpenWAMTrainer:
 
         debug = bool(getattr(t, "debug", False))
         if debug:
-            max_steps = 20
-            save_steps_override = 10
-            logger.info("DEBUG mode: max_steps=20, save@10, constant LR")
+            max_steps = int(max_steps) if max_steps else 20
+            save_steps_override = min(10, int(max_steps))
+            logger.info("DEBUG mode: max_steps=%d, save@%d, constant LR", max_steps, save_steps_override)
 
         # num_epochs=null means step-only training: max_steps is the sole stop condition.
         if num_epochs is None and not max_steps:
@@ -206,6 +237,7 @@ class OpenWAMTrainer:
         resume_path = cfg_get(t, "resume_ckpt_path", None) or None
 
         optimizer = self.build_optimizer()
+        self._prepare_dataset_schedule(num_epochs=num_epochs, max_steps=max_steps, batch_size=batch_size)
         dataloader = self.build_dataloader(batch_size)
         max_grad_norm = float(t.max_grad_norm) if getattr(t, "max_grad_norm", None) else None
 
@@ -240,12 +272,14 @@ class OpenWAMTrainer:
         optimizer, dataloader, scheduler = self.prepare_accelerate(optimizer, dataloader, scheduler)
 
         if self._run_seed is not None:
+            from openwam.dataloader.dataset.iter_mixture_dataset import IterMixtureDataset
             from openwam.dataloader.dataset.mixture_dataset import MixtureDataset
 
-            if isinstance(self.dataset, MixtureDataset):
+            if isinstance(self.dataset, (MixtureDataset, IterMixtureDataset)):
                 logger.info(
-                    "Skipping DataLoader sampler seed wiring for MixtureDataset; "
-                    "its index-map shuffle is seeded by the dataset itself."
+                    "Skipping DataLoader sampler seed wiring for %s; "
+                    "sampling order is seeded by the dataset/sampler itself.",
+                    type(self.dataset).__name__,
                 )
             else:
                 wire_sampler_seed(dataloader, int(self._run_seed), rank=self._rank)
@@ -308,7 +342,8 @@ class OpenWAMTrainer:
             if hasattr(self.dataset, "set_epoch"):
                 self.dataset.set_epoch(epoch)
             # On the resumed epoch, skip the batches already consumed before the checkpoint.
-            if epoch == start_epoch and skip_first > 0:
+            # WeightAnnealingSampler restores its consumed position via sampler state_dict directly.
+            if epoch == start_epoch and skip_first > 0 and self._active_sampler is None:
                 from accelerate import skip_first_batches
 
                 epoch_iter = skip_first_batches(dataloader, skip_first)
@@ -329,7 +364,7 @@ class OpenWAMTrainer:
                     if self.accelerator.sync_gradients:
                         if max_grad_norm is not None:
                             grad_norm_val = self.accelerator.clip_grad_norm_(all_params, max_grad_norm)
-                            grad_norm = torch.tensor(float(grad_norm_val), device=loss.device)
+                            grad_norm = torch.tensor(float(grad_norm_val or 0.0), device=loss.device)
                         optimizer.step()
                         if scheduler is not None:
                             scheduler.step()
@@ -364,7 +399,14 @@ class OpenWAMTrainer:
                 if save_steps and global_step > 0 and global_step % save_steps == 0:
                     save_weights(self.accelerator, self.architecture, output_path, global_step, final=False)
                     if save_full_states_for_resume:
-                        save_full_state(self.accelerator, output_path, global_step, opt_step, epoch)
+                        save_full_state(
+                            self.accelerator,
+                            output_path,
+                            global_step,
+                            opt_step,
+                            epoch,
+                            sampler=self._active_sampler,
+                        )
                     if is_main:
                         manage_checkpoints(output_path, keep_last_k)
 
@@ -377,6 +419,74 @@ class OpenWAMTrainer:
         self.finish_training(output_path, global_step, save_steps, keep_last_k, is_main, wandb_run)
 
     # (3) Called by train() first — AdamW over the per-module (action/video) LR param groups.
+    def _prepare_dataset_schedule(self, *, num_epochs, max_steps, batch_size: int) -> None:
+        """Bind epoch horizon for MixtureDataset or attach WeightAnnealingSampler for IterMixtureDataset."""
+        if self.dataset is None:
+            return
+        from openwam.dataloader.dataset.iter_mixture_dataset import IterMixtureDataset, WeightAnnealingSampler
+        from openwam.dataloader.dataset.mixture_dataset import MixtureDataset
+
+        if isinstance(self.dataset, MixtureDataset):
+            if num_epochs is not None:
+                self.dataset.set_num_epochs(int(num_epochs))
+            return
+
+        if not isinstance(self.dataset, IterMixtureDataset):
+            return
+
+        dl_cfg = getattr(self.cfg, "dataloader", None)
+        world_size = self.accelerator.num_processes if self.accelerator is not None else 1
+        rank = self.accelerator.process_index if self.accelerator is not None else self._rank
+        n_src = len(self.dataset.datasets)
+
+        start_w = [1.0] * n_src
+        end_w = [1.0] * n_src
+        datasets_cfg = cfg_get(dl_cfg, "datasets", None) if dl_cfg is not None else None
+        if isinstance(datasets_cfg, (dict, DictConfig)):
+            for i, name in enumerate(self.dataset.names):
+                sub = datasets_cfg.get(name) if name in datasets_cfg else None
+                if sub is not None:
+                    w = float(cfg_get(sub, "weight", 1.0))
+                    start_w[i] = float(cfg_get(sub, "weight_start", w))
+                    end_w[i] = float(cfg_get(sub, "weight_end", w))
+        elif isinstance(datasets_cfg, list):
+            enabled_subs = [c for c in datasets_cfg if bool(cfg_get(c, "enabled", True))]
+            if len(enabled_subs) == n_src:
+                for i, sub in enumerate(enabled_subs):
+                    w = float(cfg_get(sub, "weight", 1.0))
+                    start_w[i] = float(cfg_get(sub, "weight_start", w))
+                    end_w[i] = float(cfg_get(sub, "weight_end", w))
+
+        total_real = sum(len(d) for d in self.dataset.datasets)
+        epoch_steps = max(1, math.ceil(total_real / max(batch_size * world_size, 1)))
+        if max_steps is not None and num_epochs is not None:
+            sampler_steps = min(int(max_steps), epoch_steps * int(num_epochs))
+        elif max_steps is not None:
+            sampler_steps = int(max_steps)
+        else:
+            sampler_steps = epoch_steps * int(num_epochs)
+
+        schedule = (
+            str(cfg_get(dl_cfg, "weight_anneal_schedule", cfg_get(dl_cfg, "schedule", "linear")))
+            if dl_cfg is not None
+            else "linear"
+        )
+        default_seed = self._run_seed if self._run_seed is not None else 42
+        seed = int(cfg_get(dl_cfg, "seed", default_seed)) if dl_cfg is not None else int(default_seed)
+        sample_seed = cfg_get(dl_cfg, "sample_seed", None) if dl_cfg is not None else None
+        self._active_sampler = WeightAnnealingSampler(
+            self.dataset,
+            weight_start=start_w,
+            weight_end=end_w,
+            total_steps=max(1, sampler_steps),
+            batch_size=batch_size,
+            rank=rank,
+            world_size=world_size,
+            seed=seed,
+            sample_seed=int(sample_seed) if sample_seed is not None else None,
+            schedule=schedule,
+        )
+
     def build_optimizer(self) -> torch.optim.Optimizer:
         """AdamW over the per-module (action/video) LR parameter groups."""
         t = self.cfg.training
@@ -402,21 +512,25 @@ class OpenWAMTrainer:
         ``worker_init_fn`` so dataset-side randomness is reproducible across
         runs while keeping per-epoch / per-worker variation.
         """
+        from openwam.dataloader.dataset.iter_mixture_dataset import IterMixtureDataset
         from openwam.dataloader.dataset.mixture_dataset import MixtureDataset
 
         t = self.cfg.training
-        shuffle = not isinstance(self.dataset, MixtureDataset)
+        has_custom_sampler = self._active_sampler is not None
+        shuffle = not isinstance(self.dataset, (MixtureDataset, IterMixtureDataset)) and not has_custom_sampler
         kwargs: dict = dict(
             batch_size=batch_size,
             shuffle=shuffle,
             num_workers=int(t.dataset_num_workers),
             collate_fn=collate_training_batch,
-            pin_memory=True,
+            pin_memory=torch.cuda.is_available(),
         )
-        if not shuffle:
+        if has_custom_sampler:
+            kwargs["sampler"] = self._active_sampler
+        elif not shuffle:
             logger.info(
-                "DataLoader shuffle disabled for MixtureDataset; its shuffled index map "
-                "is reshuffled by dataset.set_epoch(epoch)."
+                "DataLoader shuffle disabled for %s; its sampling order is owned by the dataset.",
+                type(self.dataset).__name__,
             )
         if self._run_seed is not None:
             from openwam.train.utils.seeding import dataloader_worker_init_fn, make_dataloader_generator
@@ -490,9 +604,10 @@ class OpenWAMTrainer:
             output_path = None
         import torch.distributed as dist
 
-        path_list = [output_path] if is_main else [None]
-        dist.broadcast_object_list(path_list, src=0)
-        output_path = path_list[0]
+        if dist.is_available() and dist.is_initialized():
+            path_list = [output_path] if is_main else [None]
+            dist.broadcast_object_list(path_list, src=0)
+            output_path = path_list[0]
         logger.info("Checkpoints will be saved to %s", output_path)
         return output_path, None
 
@@ -518,7 +633,8 @@ class OpenWAMTrainer:
         # path is ever reintroduced.
         arch = self.accelerator.unwrap_model(self.architecture)
         # Propagate device down through architecture; frozen modules (T5/VAE) idempotent move.
-        arch.set_dtype_device(arch.dtype, self.accelerator.device)
+        target_dtype = torch.float32 if self.accelerator.device.type == "cpu" else arch.dtype
+        arch.set_dtype_device(target_dtype, self.accelerator.device)
         arch.move_frozen_to_device(self.accelerator.device)
         logger.info(
             "architecture wrapped (%s), device=%s",
@@ -536,7 +652,7 @@ class OpenWAMTrainer:
         is_main = self.accelerator.is_main_process
         if is_main:
             logger.info("[resume] loading Accelerate state from %s", resume_state_dir)
-        meta = load_full_state(self.accelerator, resume_state_dir)
+        meta = load_full_state(self.accelerator, resume_state_dir, sampler=self._active_sampler)
         global_step = int(meta.get("global_step", 0))
         # Align global_step to the grad_accum boundary skip was floored to, then derive
         # opt_step from it — otherwise floored-off batches re-train and per-step seeds
@@ -572,11 +688,14 @@ class OpenWAMTrainer:
             lambda_action=self.lambda_action,
         )
 
-        return {
+        out = {
             "total": result["loss"],
             "video": result.get("loss_video", torch.tensor(0.0)),
             "action": result.get("loss_action", torch.tensor(0.0)),
         }
+        if result.get("loss_vlm") is not None:
+            out["vlm"] = result["loss_vlm"]
+        return out
 
     # (10) Called each step in train()'s loop — progress bar, wandb log, debug loss-history CSV.
     def log_step(
@@ -596,6 +715,8 @@ class OpenWAMTrainer:
     ) -> None:
         """Update progress bar, log to wandb, and (debug) write the loss-history CSV row."""
         labels = [("action", "loss_action")]
+        if "loss_vlm" in metrics:
+            labels.append(("vlm", "loss_vlm"))
         loss_total = metrics["loss_total"]
         loss_video = metrics["loss_video"]
         grad_norm = metrics["grad_norm"]

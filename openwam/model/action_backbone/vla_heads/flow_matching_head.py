@@ -174,7 +174,14 @@ class FlowMatchingActionHead(VLAActionHead):
         pred_actions = pred[:, -actions.shape[1] :]
 
         # Slice out only the action portion of pred and target.
-        return ((pred_actions - velocity) ** 2).mean()
+        if self._sample_weights is None:
+            return ((pred_actions - velocity) ** 2).mean()
+        from openwam.model.architectures.utils.common import reduce_weighted_loss
+
+        per_sample = ((pred_actions - velocity) ** 2).mean(dim=(1, 2))
+        return reduce_weighted_loss(per_sample, self._sample_weights)
+
+    _sample_weights: Optional[Tensor] = None
 
     def compute_loss(
         self,
@@ -184,12 +191,52 @@ class FlowMatchingActionHead(VLAActionHead):
         state: Optional[Tensor] = None,
         encoder_attention_mask: Optional[Tensor] = None,
         action_mask: Optional[Tensor] = None,
+        sample_weights: Optional[Tensor] = None,
     ) -> Tensor:
         """Flow-matching MSE. ``action_mask`` unused — the FM loss is unmasked,
         matching the upstream implementation."""
-        return self.forward(
-            encoder_hidden_states, actions, state=state, encoder_attention_mask=encoder_attention_mask
+        self._sample_weights = sample_weights
+        try:
+            return self.forward(
+                encoder_hidden_states, actions, state=state, encoder_attention_mask=encoder_attention_mask
+            )
+        finally:
+            self._sample_weights = None
+
+    def denoise_step(
+        self,
+        encoder_hidden_states: Tensor,
+        noisy_action: Tensor,
+        timestep: Tensor,
+        *,
+        state: Optional[Tensor] = None,
+        encoder_attention_mask: Optional[Tensor] = None,
+        state_features: Optional[Tensor] = None,
+    ) -> Tensor:
+        """Predict velocity for one Euler denoising step (``timestep`` in [0, buckets])."""
+        batch_size = encoder_hidden_states.shape[0]
+        device = encoder_hidden_states.device
+        if state_features is None and state is not None and self.state_encoder is not None:
+            state_features = self.state_encoder(state)
+        timesteps_tensor = timestep.to(device=device, dtype=torch.long).reshape(batch_size)
+        action_features = self.action_encoder(noisy_action, timesteps_tensor)
+        if self._add_pos_embed:
+            pos_ids = torch.arange(action_features.shape[1], dtype=torch.long, device=device)
+            action_features = action_features + self.position_embedding(pos_ids).unsqueeze(0)
+        future_tokens = self.future_tokens.weight.unsqueeze(0).expand(batch_size, -1, -1)
+        sa_embs = (
+            torch.cat((state_features, future_tokens, action_features), dim=1)
+            if state_features is not None
+            else torch.cat((future_tokens, action_features), dim=1)
         )
+        model_output = self.model(
+            hidden_states=sa_embs,
+            encoder_hidden_states=encoder_hidden_states,
+            encoder_attention_mask=encoder_attention_mask,
+            timestep=timesteps_tensor,
+        )
+        pred = self.action_decoder(model_output)
+        return pred[:, -self._action_horizon :]
 
     @torch.no_grad()
     def predict_action(
@@ -199,7 +246,6 @@ class FlowMatchingActionHead(VLAActionHead):
         state: Optional[Tensor] = None,
         encoder_attention_mask: Optional[Tensor] = None,
     ) -> Tensor:
-        # Set initial actions as the sampled noise.
         batch_size = encoder_hidden_states.shape[0]
         device = encoder_hidden_states.device
         actions = torch.randn(
@@ -207,39 +253,18 @@ class FlowMatchingActionHead(VLAActionHead):
             dtype=encoder_hidden_states.dtype,
             device=device,
         )
-
         num_steps = self.num_inference_timesteps
         dt = 1.0 / num_steps
-
         state_features = self.state_encoder(state) if state is not None else None
-
-        # Run denoising steps.
         for t in range(num_steps):
-            t_cont = t / float(num_steps)  # e.g. goes 0, 1/N, 2/N, ...
-            t_discretized = int(t_cont * self.num_timestep_buckets)
-
+            t_discretized = int((t / float(num_steps)) * self.num_timestep_buckets)
             timesteps_tensor = torch.full(size=(batch_size,), fill_value=t_discretized, device=device)
-            action_features = self.action_encoder(actions, timesteps_tensor)
-            if self._add_pos_embed:
-                pos_ids = torch.arange(action_features.shape[1], dtype=torch.long, device=device)
-                action_features = action_features + self.position_embedding(pos_ids).unsqueeze(0)
-
-            future_tokens = self.future_tokens.weight.unsqueeze(0).expand(batch_size, -1, -1)
-            sa_embs = (
-                torch.cat((state_features, future_tokens, action_features), dim=1)
-                if state_features is not None
-                else torch.cat((future_tokens, action_features), dim=1)
-            )
-
-            model_output = self.model(
-                hidden_states=sa_embs,
-                encoder_hidden_states=encoder_hidden_states,
+            pred_velocity = self.denoise_step(
+                encoder_hidden_states,
+                actions,
+                timesteps_tensor,
                 encoder_attention_mask=encoder_attention_mask,
-                timestep=timesteps_tensor,
+                state_features=state_features,
             )
-            pred = self.action_decoder(model_output)
-            pred_velocity = pred[:, -self._action_horizon :]
-
-            # Update actions using euler integration.
             actions = actions + dt * pred_velocity
         return actions

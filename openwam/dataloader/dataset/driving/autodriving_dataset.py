@@ -83,6 +83,7 @@ class AutoDrivingDataset(BaseDataset):
         import lance  # lazy: robot-only hosts never install it
 
         self._name = name
+        self._stats_path = str(stats_path)
         self._lance_dataset = lance.dataset(lance_uri)
         self._table = self._lance_dataset.to_table(columns=_PROJECT_COLS)
 
@@ -168,6 +169,10 @@ class AutoDrivingDataset(BaseDataset):
     @property
     def normalization_stats(self) -> Optional[dict]:
         return None
+
+    @property
+    def stats_path(self) -> str:
+        return self._stats_path
 
     @property
     def names(self) -> List[str]:

@@ -30,14 +30,20 @@ def save_config(output_dir: str, cfg):
 
 
 def save_normalization_stats(output_dir: str, dataset) -> None:
-    """Copy the dataset's resolved action-stats .npy into the checkpoint dir.
+    """Copy the dataset's resolved action-stats into the checkpoint dir.
 
-    Written once (skipped if ``normalization_stats.npy`` already exists). Silently
-    no-ops when the dataset has no stats path. The copied file preserves the nested
-    ``{"joint": ..., "eef": ...}`` schema so deployment can pick the sub-dict
-    matching the saved config's ``action_mode``.
+    Handles both Track A legacy ``normalization_stats.npy`` and Track B
+    ``dataset_statistics.json``. Written once (skipped if already present).
     """
     import shutil
+
+    json_src = getattr(dataset, "stats_path", None)
+    if json_src and os.path.isfile(json_src):
+        json_dst = os.path.join(output_dir, "dataset_statistics.json")
+        if not os.path.exists(json_dst):
+            os.makedirs(output_dir, exist_ok=True)
+            shutil.copyfile(json_src, json_dst)
+            logger.info("[normalizer] Copied driving stats into checkpoint dir:\n  src: %s\n  dst: %s", json_src, json_dst)
 
     dst = os.path.join(output_dir, "normalization_stats.npy")
     if os.path.exists(dst):
@@ -48,10 +54,11 @@ def save_normalization_stats(output_dir: str, dataset) -> None:
         return
     src = getattr(dataset, "normalization_stats_path", None)
     if not src:
-        logger.info(
-            "[normalizer] Dataset has no normalization_stats_path (normalization likely disabled); "
-            "nothing copied into checkpoint dir."
-        )
+        if not json_src:
+            logger.info(
+                "[normalizer] Dataset has no normalization_stats_path (normalization likely disabled); "
+                "nothing copied into checkpoint dir."
+            )
         return
     if not os.path.exists(src):
         logger.warning(
@@ -144,6 +151,24 @@ def verify_resume_normalization_stats(output_dir: str, dataset) -> None:
 
     import numpy as np
 
+    json_src = getattr(dataset, "stats_path", None)
+    if json_src:
+        json_dst = os.path.join(output_dir, "dataset_statistics.json")
+        if not os.path.isfile(json_dst):
+            raise FileNotFoundError(
+                f"resume blocked: {json_dst} is missing while the dataset reports stats_path={json_src}. "
+                "Use finetune_ckpt_path to warm-start with freshly copied stats."
+            )
+        if not os.path.isfile(json_src):
+            raise FileNotFoundError(f"resume blocked: dataset stats_path={json_src} does not exist.")
+        import json
+
+        if json.loads(open(json_dst, encoding="utf-8").read()) != json.loads(open(json_src, encoding="utf-8").read()):
+            raise ValueError(
+                f"resume blocked: checkpoint dataset_statistics.json ({json_dst}) does not match "
+                f"dataset stats ({json_src}). Use finetune_ckpt_path instead."
+            )
+
     src = getattr(dataset, "normalization_stats_path", None)
     if not src:
         return
@@ -212,12 +237,13 @@ def save_weights(accelerator, architecture, output_path: str, global_step: int, 
     tqdm.write(msg)
 
 
-def save_full_state(accelerator, output_path: str, global_step: int, opt_step: int, epoch: int) -> None:
+def save_full_state(accelerator, output_path: str, global_step: int, opt_step: int, epoch: int, *, sampler=None) -> None:
     """Write full Accelerate state to ``accel_state_step_N/`` for resume.
 
     ALL ranks enter (DeepSpeed shards optimizer state per-rank). rank-0 writes the
     ``trainer_state.json`` marker last (atomic) so a half-written dir is never picked
-    by ``find_latest_accel_state``.
+    by ``find_latest_accel_state``. If *sampler* exposes ``state_dict()``, writes
+    ``sampler_state.json`` alongside it.
     """
     import json
 
@@ -228,6 +254,12 @@ def save_full_state(accelerator, output_path: str, global_step: int, opt_step: i
     accelerator.save_state(state_dir)
     accelerator.wait_for_everyone()
     if accelerator.is_main_process:
+        if sampler is not None and callable(getattr(sampler, "state_dict", None)):
+            sampler_path = os.path.join(state_dir, "sampler_state.json")
+            sampler_tmp = sampler_path + ".tmp"
+            with open(sampler_tmp, "w") as f:
+                json.dump(sampler.state_dict(), f)
+            os.replace(sampler_tmp, sampler_path)
         meta = {"global_step": int(global_step), "opt_step": int(opt_step), "epoch": int(epoch)}
         meta_path = os.path.join(state_dir, "trainer_state.json")
         tmp_path = meta_path + ".tmp"
@@ -236,14 +268,21 @@ def save_full_state(accelerator, output_path: str, global_step: int, opt_step: i
         os.replace(tmp_path, meta_path)
 
 
-def load_full_state(accelerator, state_dir: str) -> dict:
+def load_full_state(accelerator, state_dir: str, *, sampler=None) -> dict:
     """Restore optimizer/scheduler/RNG/model from ``state_dir`` (call AFTER prepare).
 
     Returns the ``trainer_state.json`` contents (global_step / opt_step / epoch).
+    If *sampler* exposes ``load_state_dict()`` and ``sampler_state.json`` is present,
+    restores the sampler cursors too.
     """
     import json
 
     accelerator.load_state(state_dir)
+    if sampler is not None and callable(getattr(sampler, "load_state_dict", None)):
+        sampler_path = os.path.join(state_dir, "sampler_state.json")
+        if os.path.isfile(sampler_path):
+            with open(sampler_path) as f:
+                sampler.load_state_dict(json.load(f))
     meta_path = os.path.join(state_dir, "trainer_state.json")
     if os.path.isfile(meta_path):
         with open(meta_path) as f:

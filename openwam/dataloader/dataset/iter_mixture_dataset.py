@@ -278,6 +278,7 @@ class WeightAnnealingSampler(Sampler[int]):
             self._local_slices.append(seq[self._rank :: self._world_size])
 
         plan_di, plan_si = self._generate_plan()
+        self._plan_di = plan_di
         self._cursors = [0] * n_src
         self._dataset.attach_plan(plan_di, plan_si)
 
@@ -327,7 +328,11 @@ class WeightAnnealingSampler(Sampler[int]):
     # ----- Sampler protocol ------------------------------------------------------
 
     def __iter__(self):
-        return iter(range(self._consumed, self._num_samples))
+        start = self._consumed
+        for pos in range(start, self._num_samples):
+            self._consumed = pos + 1
+            self._cursors[int(self._plan_di[pos])] += 1
+            yield pos
 
     def __len__(self) -> int:
         return self._num_samples - self._consumed

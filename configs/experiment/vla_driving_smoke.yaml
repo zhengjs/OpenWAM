@@ -1,0 +1,38 @@
+# @package _global_
+# Experiment: VLA driving smoke — real qwen3_vl_vla backbone + oftp action head
+# over DummyDrivingDataset (`standard_tensor` heterogeneous multi-view cameras).
+# Keeps the real VLM/processor pipeline intact; uses `debug_num_layers: 2`
+# for fast layer-truncated debugging.
+#
+# Launch (requires Qwen3-VL checkpoint_path on host):
+#   python scripts/tools/smoke_test.py --experiment vla_driving_smoke --direct --steps 3
+# Data-layer only (no VLM weights needed):
+#   python scripts/tools/smoke_test.py --experiment vla_driving_smoke --no-train
+defaults:
+  - override /model: vla
+  - override /dataloader: driving/dummy_vla
+  - _self_
+
+model:
+  freeze: []                        # unfreeze vlm_backbone to exercise co-training loss_vlm
+  architecture:
+    variant: oftp
+    vlm_loss_weight: 0.1
+    action_head:
+      action_model_type: MLP
+      action_dim: 3                 # == dummy stats D_action
+      action_horizon: 3             # == dummy stats T_pred
+      state_dim: 8                  # == dummy stats D_state
+
+training:
+  batch_size: 2
+  num_epochs: null
+  max_steps: 4
+  debug: true
+  debug_num_layers: 2
+  lambda_video: 0.0
+  lambda_action: 1.0
+  dataset_num_workers: 0
+
+project:
+  name: vla_driving_smoke

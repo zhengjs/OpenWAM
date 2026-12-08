@@ -401,6 +401,18 @@ class Cosmos3EdgeVideoBackbone(VideoBackbone):
             "width": w_pix,
         }
 
+    def preprocess_input_for_train_from_batch(
+        self, *, pixel_values, text, has_first_frame: bool = True, **kw
+    ) -> dict:
+        """Tensor-path twin consuming collated ``ModelInputBatch`` visuals
+        (``[B, T, C, H, W]`` in ``[0, 1]`` or uint8) without PIL round-trip."""
+        if pixel_values is None:
+            raise ValueError("cosmos3_edge preprocess_input_for_train_from_batch requires pixel_values")
+        _ = has_first_frame  # cosmos3 always seeds first_frame_latents from latent[0]
+        u8 = pixel_values.float() if pixel_values.dtype == torch.uint8 else pixel_values.float() * 255.0
+        frames_t = (u8 / 127.5 - 1.0).permute(0, 2, 1, 3, 4).contiguous()
+        return self.preprocess_input_for_train(frames=frames_t, text=text, **kw)
+
     # ================================================================
     # Three-step execution
     # ================================================================

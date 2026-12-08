@@ -122,6 +122,18 @@ class L1RegressionActionHead(VLAActionHead):
         x = self.model(x)  # (B * chunk_len, action_dim)
         return x.view(batch_size, chunk_len, self._action_dim)
 
+    def denoise_step(
+        self,
+        encoder_hidden_states: Tensor,
+        noisy_action: Tensor,
+        timestep: Tensor,
+        *,
+        state: Optional[Tensor] = None,
+        encoder_attention_mask: Optional[Tensor] = None,
+    ) -> Tensor:
+        """Single-pass L1 regression ignores ``noisy_action``/``timestep``."""
+        return self.predict_action(encoder_hidden_states)
+
     def forward(self, encoder_hidden_states: Tensor) -> Tensor:
         return self.predict_action(encoder_hidden_states)
 
@@ -133,8 +145,23 @@ class L1RegressionActionHead(VLAActionHead):
         state: Optional[Tensor] = None,
         encoder_attention_mask: Optional[Tensor] = None,
         action_mask: Optional[Tensor] = None,
+        sample_weights: Optional[Tensor] = None,
     ) -> Tensor:
         """Masked L1 loss. ``state`` / ``encoder_attention_mask`` unused —
         the queries are already gathered action-token embeddings."""
         pred_actions = self.predict_action(encoder_hidden_states)
-        return masked_l1_loss(pred_actions, actions, action_mask)
+        if sample_weights is None:
+            return masked_l1_loss(pred_actions, actions, action_mask)
+        from openwam.model.architectures.utils.common import reduce_weighted_loss
+
+        per_sample = torch.stack(
+            [
+                masked_l1_loss(
+                    pred_actions[i : i + 1],
+                    actions[i : i + 1],
+                    action_mask[i : i + 1] if action_mask is not None else None,
+                )
+                for i in range(pred_actions.shape[0])
+            ]
+        )
+        return reduce_weighted_loss(per_sample, sample_weights)

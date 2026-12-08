@@ -117,34 +117,40 @@ def init_wandb(cfg):
 def reduce_step_metrics(accelerator, losses: dict, grad_norm) -> dict:
     """Reduce loss/grad_norm across ranks (mean); single-process fast path."""
     loss = losses["total"]
+    has_vlm = "vlm" in losses
 
     def _f(v):
         return v.item() if isinstance(v, torch.Tensor) else float(v)
 
     if accelerator is not None and accelerator.num_processes > 1:
-        local = torch.tensor(
-            [
-                loss.detach().float().item(),
-                _f(losses["video"]),
-                _f(losses["action"]),
-                grad_norm.item(),
-            ],
-            device=loss.device,
-            dtype=torch.float32,
-        ).reshape(1, -1)
+        vals = [
+            loss.detach().float().item(),
+            _f(losses["video"]),
+            _f(losses["action"]),
+            grad_norm.item(),
+        ]
+        if has_vlm:
+            vals.append(_f(losses["vlm"]))
+        local = torch.tensor(vals, device=loss.device, dtype=torch.float32).reshape(1, -1)
         g = accelerator.gather(local).mean(dim=0)
-        return {
+        out = {
             "loss_total": g[0].item(),
             "loss_video": g[1].item(),
             "loss_action": g[2].item(),
             "grad_norm": g[3].item(),
         }
-    return {
+        if has_vlm:
+            out["loss_vlm"] = g[4].item()
+        return out
+    out = {
         "loss_total": loss.detach().item(),
         "loss_video": _f(losses["video"]),
         "loss_action": _f(losses["action"]),
         "grad_norm": grad_norm.item(),
     }
+    if has_vlm:
+        out["loss_vlm"] = _f(losses["vlm"])
+    return out
 
 
 def write_debug_loss_row(

@@ -151,10 +151,30 @@ def frame_tensor_to_pil(frame: Tensor) -> Image.Image:
     return Image.fromarray(array)
 
 
+def reduce_weighted_loss(per_sample: Tensor, sample_weights: Optional[Tensor] = None) -> Tensor:
+    """Globally normalized weighted mean across ranks (spec_zh.md §5.4).
+
+    When ``sample_weights`` is ``None``, reduces to ``per_sample.mean()``.
+    With weights ``w`` of shape ``[B]``, computes ``sum(w * loss) / sum(w)``
+    all-reduced across distributed ranks so effective loss scale stays invariant.
+    """
+    if sample_weights is None:
+        return per_sample.mean()
+    w = sample_weights.to(device=per_sample.device, dtype=torch.float32).reshape(per_sample.shape[0])
+    num = (per_sample.float() * w).sum()
+    den = w.sum()
+    if torch.distributed.is_available() and torch.distributed.is_initialized():
+        stats = torch.stack([num, den])
+        torch.distributed.all_reduce(stats)
+        num, den = stats[0], stats[1]
+    return num / den.clamp(min=1e-8)
+
+
 __all__ = [
     "VAE_TEMPORAL_FACTOR",
     "compute_video_tokens_per_frame",
     "downsample_video_mask_to_latent",
     "frame_tensor_to_pil",
+    "reduce_weighted_loss",
     "resolve_bridge_layers",
 ]

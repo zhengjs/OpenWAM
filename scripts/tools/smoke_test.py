@@ -2,7 +2,7 @@
 
     python scripts/tools/smoke_test.py                # storage + data check + 2 training steps
     python scripts/tools/smoke_test.py --no-train     # data layer only (no GPU/weights needed)
-    python scripts/tools/smoke_test.py --steps 5 --force
+    python scripts/tools/smoke_test.py --experiment vla_driving_smoke --direct --steps 3
 
 Stages:
   1. storage  — generate the synthetic clip + stats under
@@ -48,12 +48,12 @@ def ensure_storage(root: Path, force: bool) -> None:
     print(f"[smoke 1/3] storage generated: {root} (stats: {stats.name})")
 
 
-def check_data_layer(configs_dir: Path) -> None:
+def check_data_layer(configs_dir: Path, experiment: str) -> None:
     """Stage 2: registry -> dataset -> preprocessor chain -> one sample."""
     from hydra import compose, initialize_config_dir
 
     with initialize_config_dir(config_dir=str(configs_dir), version_base=None):
-        cfg = compose(config_name="train", overrides=["+experiment=wam_driving_smoke"])
+        cfg = compose(config_name="train", overrides=[f"+experiment={experiment}"])
 
     from openwam.dataloader.dataset.registry import build_dataset
 
@@ -61,8 +61,10 @@ def check_data_layer(configs_dir: Path) -> None:
     print(f"[smoke 2/3] dataset: {type(dataset).__name__}, len={len(dataset)}, action_dim={dataset.action_dim}")
 
     ctx = dataset[0]
+    pix_by_cam = getattr(ctx, "pixel_values_by_cam", None)
     fields = {
         "pixel_values": getattr(ctx, "pixel_values", None),
+        "pixel_values_by_cam": {k: tuple(v.shape) for k, v in pix_by_cam.items()} if pix_by_cam else None,
         "ego_state_tensor": ctx.ego_state_tensor,
         "gt_trajectory_norm": ctx.gt_trajectory_norm,
         "trajectory_mask": ctx.trajectory_mask,
@@ -76,33 +78,50 @@ def check_data_layer(configs_dir: Path) -> None:
     from openwam.dataloader.utils.robot_data_adapter import collate_training_batch
 
     batch = collate_training_batch([dataset[0], dataset[1]])
-    print(f"[smoke 2/3] collated: pixel_values={tuple(batch.pixel_values.shape)}, "
-          f"actions={tuple(batch.gt_trajectory_norm.shape)}, prompt={batch.prompt}")
+    pix_desc = tuple(batch.pixel_values.shape) if batch.pixel_values is not None else None
+    cam_desc = (
+        {k: tuple(v.shape) for k, v in batch.pixel_values_by_cam.items()}
+        if getattr(batch, "pixel_values_by_cam", None)
+        else None
+    )
+    print(
+        f"[smoke 2/3] collated: pixel_values={pix_desc}, pixel_values_by_cam={cam_desc}, "
+        f"actions={tuple(batch.gt_trajectory_norm.shape)}, prompt={batch.prompt}"
+    )
 
 
-def run_training(steps: int) -> int:
-    """Stage 3: the real training entry on the smoke experiment (subprocess)."""
-    cmd = ["bash", "scripts/train.sh", "+experiment=wam_driving_smoke",
-           f"training.max_steps={steps}", "training.debug=true"]
+def run_training(experiment: str, steps: int, *, direct: bool = False) -> int:
+    """Stage 3: launch the real training entry on the chosen smoke experiment."""
+    overrides = [
+        f"+experiment={experiment}",
+        f"training.max_steps={steps}",
+        "training.debug=true",
+    ]
+    if direct:
+        cmd = [sys.executable, "scripts/train.py", *overrides]
+    else:
+        cmd = ["bash", "scripts/train.sh", *overrides]
     print(f"[smoke 3/3] launching: {' '.join(cmd)}")
     return subprocess.call(cmd, cwd=str(PROJECT_ROOT))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--experiment", default="wam_driving_smoke", help="Hydra +experiment=<name> config")
     parser.add_argument("--storage-root", type=Path, default=DEFAULT_STORAGE)
     parser.add_argument("--steps", type=int, default=2, help="training.max_steps for stage 3")
+    parser.add_argument("--direct", action="store_true", help="run single-process `python scripts/train.py` (no torchrun)")
     parser.add_argument("--no-train", action="store_true", help="stop after the data-layer check (CPU-only hosts)")
     parser.add_argument("--force", action="store_true", help="regenerate the synthetic storage")
     args = parser.parse_args()
 
     ensure_storage(args.storage_root, args.force)
-    check_data_layer(PROJECT_ROOT / "configs")
+    check_data_layer(PROJECT_ROOT / "configs", args.experiment)
 
     if args.no_train:
         print("[smoke] --no-train: data layer OK, training skipped")
         return
-    sys.exit(run_training(args.steps))
+    sys.exit(run_training(args.experiment, args.steps, direct=args.direct))
 
 
 if __name__ == "__main__":

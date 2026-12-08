@@ -69,6 +69,18 @@ class VLAActionHead(nn.Module, ABC):
     ) -> Tensor:
         """Predict a normalized action chunk (B, action_horizon, action_dim)."""
 
+    def denoise_step(
+        self,
+        encoder_hidden_states: Union[Tensor, list[Tensor]],
+        noisy_action: Tensor,
+        timestep: Tensor,
+        *,
+        state: Optional[Tensor] = None,
+        encoder_attention_mask: Optional[Tensor] = None,
+    ) -> Tensor:
+        """Single static-shape denoising step (velocity/prediction)."""
+        raise NotImplementedError(f"{type(self).__name__} does not implement denoise_step.")
+
     def set_dtype_device(self, dtype: torch.dtype, device: torch.device) -> None:
         """Match the lightweight backbone interface scanned by ``BaseArchitecture``."""
         self.to(dtype=dtype, device=device)

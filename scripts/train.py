@@ -59,20 +59,27 @@ logger = logging.getLogger(__name__)
 
 
 def _build_accelerator(cfg: DictConfig):
-    """Build a DeepSpeed Accelerator for the torchrun launch path.
-
-    torchrun has already initialised torch.distributed (``RANK``, ``WORLD_SIZE``,
-    ``LOCAL_RANK`` are set); we construct the ``DeepSpeedPlugin`` from cfg.training
-    so DeepSpeed is activated without ``accelerate launch``.
-    """
+    """Build Accelerator: DeepSpeed under torchrun, plain Accelerator for direct single-process debug."""
     import accelerate
+    import torch
 
     t = cfg.training
     grad_accum = int(t.gradient_accumulation_steps)
     max_grad_norm = getattr(t, "max_grad_norm", None)
     mixed_precision = str(t.mixed_precision)
+    if not torch.cuda.is_available() and mixed_precision != "no":
+        logger.warning("CUDA unavailable; overriding mixed_precision=%r -> 'no' for CPU execution.", mixed_precision)
+        mixed_precision = "no"
+
+    distributed = any(k in os.environ for k in ("RANK", "WORLD_SIZE", "LOCAL_RANK"))
     if os.environ.get("LOCAL_RANK", "0") == "0":
-        logger.info("mixed_precision = %s (from cfg.training.mixed_precision)", mixed_precision)
+        logger.info("mixed_precision = %s (distributed=%s)", mixed_precision, distributed)
+
+    if not distributed:
+        return accelerate.Accelerator(
+            gradient_accumulation_steps=grad_accum,
+            mixed_precision=mixed_precision,
+        )
 
     plugin = accelerate.DeepSpeedPlugin(
         zero_stage=int(t.zero_stage),

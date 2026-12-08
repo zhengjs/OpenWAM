@@ -114,6 +114,12 @@ class VideoBackbone(ABC, nn.Module):
         """Raw training data → tensor dict with at least ``input_latents`` /
         ``context`` / ``seq_lens``. Unconsumed kwargs are dropped via ``**kw``."""
 
+    def preprocess_input_for_train_from_batch(
+        self, *, pixel_values=None, text=None, has_first_frame: bool = True, **kw
+    ) -> dict:
+        """Tensor-batch training entry consuming collated ``ModelInputBatch`` visuals."""
+        raise NotImplementedError(f"{type(self).__name__} does not implement preprocess_input_for_train_from_batch.")
+
     # ================================================================
     # Required: three-step execution
     # ================================================================

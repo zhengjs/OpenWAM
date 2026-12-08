@@ -228,12 +228,10 @@ class VLASystemArchitecture(BaseVLAArchitecture):
         return self.connector.required_backbone_layers
 
     def _head_conditioning(self, cond):
-        """Unpack ConnectorOutput into the head's per-type shape convention:
-        MLP takes the gathered queries, LayerwiseFM the per-layer list,
-        FlowMatching the full sequence — all are ``condition_tokens`` in
-        their conventional form; single-stream heads take stream [0]."""
-        if self._preset.connector == "last_hidden_tokens":
-            return cond.condition_tokens[0]  # (B, chunk, H)
-        if self._preset.head_type == "LayerwiseFM":
+        """Unpack ConnectorOutput based on the instantiated head/connector rather
+        than the preset, so YAML ``connector:`` overrides take effect cleanly."""
+        from openwam.model.action_backbone.vla_heads.layerwise_fm_head import LayerwiseFlowMatchingActionHead
+
+        if isinstance(self.action_backbone, LayerwiseFlowMatchingActionHead):
             return cond.condition_tokens  # list of per-layer (B, L, H)
-        return cond.condition_tokens[0]  # full sequence (B, L, H)
+        return cond.condition_tokens[0]  # single stream (B, chunk, H) or (B, L, H)

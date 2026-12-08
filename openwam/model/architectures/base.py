@@ -41,6 +41,7 @@ import torch
 from torch import Tensor, nn
 
 from openwam.contracts.data_contract import ModelInputBatch
+from openwam.contracts.model_contract import ConnectorOutput, SystemOutput
 from openwam.model.compile_options import compile_enabled
 
 
@@ -192,7 +193,7 @@ class BaseArchitecture(ABC, nn.Module):
         self.video_backbone: Optional[nn.Module] = None
         self.action_backbone: Optional[nn.Module] = None
         self.vlm_backbone: Optional[nn.Module] = None
-        self._device = torch.device("cuda")
+        self._device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self._dtype = torch.bfloat16
 
         # Forward-time training runtime flags. Trainer calls
@@ -292,6 +293,10 @@ class BaseArchitecture(ABC, nn.Module):
     def save_checkpoint(self, path: str, *, state_dict: dict | None = None) -> None:
         """Save architecture state to safetensors. VLM params excluded (saved separately).
 
+        When ``vlm_backbone`` has trainable parameters (co-training), also
+        persists its updated weights into ``<ckpt_dir>/vlm_backbone`` via
+        ``save_trainable_weights`` so deploy reloads the trained VLM.
+
         ``state_dict`` defaults to ``self.state_dict()`` (deploy export); the
         trainer passes a gathered state_dict (ZeRO/DDP all-gather) instead.
         """
@@ -299,6 +304,18 @@ class BaseArchitecture(ABC, nn.Module):
 
         if state_dict is None:
             state_dict = self.state_dict()
+        vlm = getattr(self, "vlm_backbone", None)
+        if (
+            vlm is not None
+            and hasattr(vlm, "save_trainable_weights")
+            and any(p.requires_grad for p in vlm.parameters())
+        ):
+            vlm_sd = {
+                k[len(VLM_STATE_DICT_PREFIX) :]: v
+                for k, v in state_dict.items()
+                if k.startswith(VLM_STATE_DICT_PREFIX)
+            }
+            vlm.save_trainable_weights(os.path.dirname(path) or ".", state_dict=vlm_sd or None)
         state_dict = _exclude_vlm_from_state_dict(state_dict)
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         save_file(state_dict, path)
@@ -484,6 +501,28 @@ class BaseArchitecture(ABC, nn.Module):
         self._max_timestep_boundary = float(max_timestep_boundary)
         self._min_timestep_boundary = float(min_timestep_boundary)
 
+    # --- Unified 4-method architecture contract (spec_zh.md §6.1) ---
+
+    def encode_scene_tokens(self, batch: ModelInputBatch) -> ConnectorOutput:
+        """Low-frequency scene encoding unit (computed once per observation)."""
+        raise NotImplementedError(f"{type(self).__name__} does not implement encode_scene_tokens.")
+
+    def denoise_action_step(self, cond: ConnectorOutput, noisy_action: Tensor, timestep: Tensor) -> Tensor:
+        """High-frequency single action denoising step."""
+        raise NotImplementedError(f"{type(self).__name__} does not implement denoise_action_step.")
+
+    def predict_trajectory(self, batch: ModelInputBatch) -> Tensor:
+        """End-to-end trajectory prediction convenience entry."""
+        raise NotImplementedError(f"{type(self).__name__} does not implement predict_trajectory.")
+
+
+class _WAMSceneConditioning(ConnectorOutput):
+    """ConnectorOutput carrying prepared WAM pipeline inputs for ``denoise_action_step``."""
+
+    def __init__(self, *, condition_tokens: list[Tensor], condition_mask: Tensor, pipeline_inputs: dict):
+        super().__init__(condition_tokens=condition_tokens, condition_mask=condition_mask)
+        self.pipeline_inputs = pipeline_inputs
+
 
 class BaseWAMArchitecture(BaseArchitecture):
     """Base class for WAM architecture variants.
@@ -503,6 +542,25 @@ class BaseWAMArchitecture(BaseArchitecture):
     """
 
     # --- Construction & config resolution ---
+
+    def __init_subclass__(cls, **kwargs):
+        """Auto-dispatch ``forward(ModelInputBatch) -> SystemOutput`` on WAM
+        subclasses while keeping their ``forward(noisy_actions, action_timestep, ...)``
+        signature unchanged for existing callers and tests."""
+        super().__init_subclass__(**kwargs)
+        raw_forward = cls.__dict__.get("forward")
+        if raw_forward is not None and not getattr(raw_forward, "_openwam_batch_dispatch", False):
+
+            @functools.wraps(raw_forward)
+            def _dispatched_forward(self, *args, **kw):
+                if len(args) == 1 and isinstance(args[0], ModelInputBatch) and not kw:
+                    return self._forward_batch_contract(args[0])
+                if not args and isinstance(kw.get("batch"), ModelInputBatch) and len(kw) == 1:
+                    return self._forward_batch_contract(kw["batch"])
+                return raw_forward(self, *args, **kw)
+
+            _dispatched_forward._openwam_batch_dispatch = True
+            cls.forward = _dispatched_forward
 
     def __init__(self, cfg=None):
         super().__init__(cfg)
@@ -1004,7 +1062,82 @@ class BaseWAMArchitecture(BaseArchitecture):
                 for i in range(batch.video_mask.shape[0])
             ]
             inputs["video_is_pad"] = torch.stack(latent_masks, dim=0).to(device=_device)
+        if batch.sample_weights is not None and not bool((batch.sample_weights == 1.0).all()):
+            inputs["sample_weights"] = batch.sample_weights.to(device=_device, dtype=torch.float32)
         return inputs
+
+    def _forward_batch_contract(self, batch: ModelInputBatch) -> SystemOutput:
+        """Contract entry ``forward(batch: ModelInputBatch) -> SystemOutput`` (spec §6.1)."""
+        inputs = self.prepare_inputs(batch)
+        res = self.compute_loss(**inputs)
+        return SystemOutput(
+            total_loss=res["loss"],
+            action_loss=res.get("loss_action"),
+            world_pred_loss=res.get("loss_video"),
+            metrics={
+                "loss_video": float(res["loss_video"].detach().item()),
+                "loss_action": float(res["loss_action"].detach().item()),
+            },
+        )
+
+    @torch.no_grad()
+    def encode_scene_tokens(self, batch: ModelInputBatch) -> ConnectorOutput:
+        """Prepare scene conditioning once per observation for WAM denoising."""
+        inputs = self.prepare_inputs(batch)
+        inputs.pop("actions", None)
+        inputs.pop("action_is_pad", None)
+        inputs.pop("video_is_pad", None)
+        inputs.pop("sample_weights", None)
+        inputs.pop("use_gradient_checkpointing", None)
+        inputs.pop("use_gradient_checkpointing_offload", None)
+        inputs.pop("max_timestep_boundary", None)
+        inputs.pop("min_timestep_boundary", None)
+        if inputs.get("latents") is None and inputs.get("input_latents") is not None:
+            inputs["latents"] = inputs["input_latents"]
+        ctx = inputs.get("context")
+        ctx_mask = inputs.get("context_mask")
+        if ctx_mask is None and ctx is not None:
+            ctx_mask = torch.ones(ctx.shape[:2], dtype=torch.bool, device=ctx.device)
+        return _WAMSceneConditioning(
+            condition_tokens=[ctx] if ctx is not None else [],
+            condition_mask=ctx_mask if ctx_mask is not None else torch.ones((1, 1), dtype=torch.bool, device=self.device),
+            pipeline_inputs=inputs,
+        )
+
+    @torch.no_grad()
+    def denoise_action_step(self, cond: ConnectorOutput, noisy_action: Tensor, timestep: Tensor) -> Tensor:
+        """Single WAM action denoising step over cached scene conditioning."""
+        if not isinstance(cond, _WAMSceneConditioning):
+            raise TypeError(f"BaseWAMArchitecture.denoise_action_step requires _WAMSceneConditioning, got {type(cond).__name__}")
+        pi = dict(cond.pipeline_inputs)
+        if "timestep" not in pi:
+            pi["timestep"] = timestep
+        _, action_pred = self.forward(noisy_action, timestep, **pi)
+        if action_pred is None:
+            raise RuntimeError("denoise_action_step: architecture returned action_pred=None")
+        return action_pred
+
+    @torch.no_grad()
+    def predict_trajectory(self, batch: ModelInputBatch, *, num_inference_steps: int = 10) -> Tensor:
+        """Encode scene once and integrate action flow over ``action_scheduler``."""
+        cond = self.encode_scene_tokens(batch)
+        assert isinstance(cond, _WAMSceneConditioning)
+        b = batch.gt_trajectory_norm.shape[0] if batch.gt_trajectory_norm is not None else cond.condition_mask.shape[0]
+        t_pred = batch.gt_trajectory_norm.shape[1] if batch.gt_trajectory_norm is not None else 1
+        action_latents = torch.randn((b, t_pred, self.action_dim), device=self.device, dtype=self.dtype)
+        sched = self.action_scheduler
+        n_train = float(sched.num_train_timesteps)
+        sigmas = torch.linspace(1.0, 0.0, int(num_inference_steps) + 1, device=self.device)
+        for i in range(int(num_steps := int(num_inference_steps))):
+            sigma = float(sigmas[i])
+            sigma_next = float(sigmas[i + 1])
+            ts = torch.full((b,), sigma * n_train, device=self.device, dtype=self.dtype)
+            pred_v = self.denoise_action_step(cond, action_latents, ts)
+            action_latents = sched.flow_step(pred_v, sigma, sigma_next, action_latents)
+        if self.normalizer is not None:
+            unnorm = self.normalizer.unnormalize(action_latents.detach().float().cpu().numpy())
+            return torch.as_tensor(unnorm, device=action_latents.device, dtype=action_latents.dtype)
+        return action_latents
 
     # --- Training: loss computation ---
 
@@ -1105,6 +1238,7 @@ class BaseWAMArchitecture(BaseArchitecture):
         # MoT design, attention itself does not consume sample-level padding.
         forward_inputs.pop("action_is_pad", None)
         forward_inputs.pop("video_is_pad", None)
+        forward_inputs.pop("sample_weights", None)
 
         # Route per-sample proprio_mask through pipeline_inputs to
         # ``_append_proprio_context_token``. Internal-only key; pop'd there.
@@ -1216,7 +1350,9 @@ class BaseWAMArchitecture(BaseArchitecture):
         else:
             per_sample = per_frame.mean(dim=1)
 
-        return (per_sample * tw).mean()
+        from openwam.model.architectures.utils.common import reduce_weighted_loss
+
+        return reduce_weighted_loss(per_sample * tw, inputs.get("sample_weights"))
 
     def _compute_action_loss(self, noise_pred, target, timestep_ids, scheduler, inputs, device):
         """Per-sample weighted action MSE loss.
@@ -1248,9 +1384,13 @@ class BaseWAMArchitecture(BaseArchitecture):
 
         action_is_pad = inputs.get("action_is_pad")
 
+        from openwam.model.architectures.utils.common import reduce_weighted_loss
+
+        sample_weights = inputs.get("sample_weights")
+
         if action_is_pad is None:
             per_sample = per_element.mean(dim=(1, 2))
-            return (per_sample * tw).mean()
+            return reduce_weighted_loss(per_sample * tw, sample_weights)
 
         action_is_pad = action_is_pad.to(device=per_element.device, dtype=torch.bool)
         valid_mask_f = (~action_is_pad).float()
@@ -1261,7 +1401,7 @@ class BaseWAMArchitecture(BaseArchitecture):
         if valid_mask_f.shape == per_element.shape:
             weighted = per_element * valid_mask_f
             per_sample = weighted.sum(dim=(1, 2)) / valid_mask_f.sum(dim=(1, 2)).clamp(min=1)
-            return (per_sample * tw).mean()
+            return reduce_weighted_loss(per_sample * tw, sample_weights)
 
         # Legacy fallback path. Handles:
         #   (a) 1D ``(B, T)`` per-timestep mask (pre-migration contract; still
@@ -1277,7 +1417,7 @@ class BaseWAMArchitecture(BaseArchitecture):
         per_step = per_step * valid_mask_f
         valid_count = valid_mask_f.sum(dim=1).clamp(min=1)
         per_sample = per_step.sum(dim=1) / valid_count
-        return (per_sample * tw).mean()
+        return reduce_weighted_loss(per_sample * tw, sample_weights)
 
     # --- Inference: generation ---
 

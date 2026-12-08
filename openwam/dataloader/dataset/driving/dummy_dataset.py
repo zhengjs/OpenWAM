@@ -55,13 +55,20 @@ class DummyDrivingDataset(BaseDataset):
         scene_tags: Optional[Sequence[str]] = None,
         name: str = "dummy_clip",
     ):
-        from openwam.dataloader.utils.synthetic_clip import build_synthetic_clip
+        from openwam.dataloader.utils.synthetic_clip import build_synthetic_clip, write_dummy_stats
 
         self._name = name
         self._root = Path(dataset_dir)
+        self._stats_path = str(stats_path)
         if not (self._root / "raw_clips").is_dir():
             logger.info("[dummy_clip] generating synthetic storage at %s", self._root)
             build_synthetic_clip(self._root)
+        if not Path(self._stats_path).is_file():
+            logger.info("[dummy_clip] generating dataset_statistics.json at %s", self._stats_path)
+            if Path(self._stats_path).resolve().parent == self._root.resolve():
+                write_dummy_stats(self._root)
+            else:
+                write_dummy_stats(Path(self._stats_path).parent)
 
         self._stats = load_dataset_statistics(stats_path)
         self._t_pred = self._stats["T_pred"]
@@ -164,6 +171,10 @@ class DummyDrivingDataset(BaseDataset):
     @property
     def normalization_stats(self) -> Optional[dict]:
         return None
+
+    @property
+    def stats_path(self) -> str:
+        return self._stats_path
 
     @property
     def names(self) -> List[str]:
