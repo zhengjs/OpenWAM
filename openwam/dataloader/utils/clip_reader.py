@@ -10,6 +10,13 @@ decord is NOT a dependency here: decode uses PyAV (``av``), which is already
 required by the robot readers. Random access walks from the nearest preceding
 keyframe; the common access pattern (``cam_frame_offsets`` are consecutive
 indices) decodes each camera at most once per sample.
+
+TODO(video-backend): torchcodec (``VideoDecoder.get_pts``/``get_frames_at``)
+is a candidate decode backend — revisit if CPU decode becomes a measured
+bottleneck, if decode moves out of fork workers (GPU decode is not fork-safe),
+or if ingest precomputes frame mappings for scan-free seeking. Keep PyAV as
+the sole backend until then; it must stay regardless for the write path
+(remux / synthetic clips).
 """
 
 from __future__ import annotations
@@ -37,6 +44,7 @@ class ClipHandle:
             raise FileNotFoundError(f"ClipHandle: clip directory not found: {self.clip_uri}")
         self._containers: Dict[str, "av.container.InputContainer"] = {}
         self._streams: Dict[str, "av.video.stream.VideoStream"] = {}
+        self._frame_ts: Dict[str, np.ndarray] = {}
         self._ego_motion = None  # lazy parquet
         self._calib = None  # lazy json
 
@@ -82,17 +90,24 @@ class ClipHandle:
         return [out[int(i)] for i in indices]
 
     def frame_timestamps_ns(self, cam: str) -> np.ndarray:
-        """PTS-derived per-frame timestamps (int64 ns); computed on demand by
-        walking the stream once (PTS IS the exposure timestamp, spec §4.1)."""
+        """PTS-derived per-frame timestamps (int64 ns); demux-only (no pixel
+        decode), cached per camera (PTS IS the exposure timestamp, spec §4.1)."""
+        cached = self._frame_ts.get(cam)
+        if cached is not None:
+            return cached
         import av
 
         container, stream = self._open_cam(cam)
         time_base = stream.time_base
-        pts_list = []
         container.seek(0, stream=stream)
-        for frame in container.decode(stream):
-            pts_list.append(frame.pts)
-        return (np.asarray(pts_list, dtype=np.int64) * time_base * 1e9).astype(np.int64)
+        pts_list = [pkt.pts for pkt in container.demux(stream) if pkt.pts is not None]
+        # Demux yields packets in bitstream order; sort restores presentation
+        # order (what decode output and read_frames indices follow) even when
+        # the stream contains B-frames.
+        pts_list.sort()
+        ts = (np.asarray(pts_list, dtype=np.int64) * time_base * 1e9).astype(np.int64)
+        self._frame_ts[cam] = ts
+        return ts
 
     # ----- topics / calib --------------------------------------------------------
 

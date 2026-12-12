@@ -110,10 +110,7 @@ def test_openwam_trainer_uses_strategy_freeze_for_tri_system_vlm(monkeypatch):
                     frozen.append(name)
             return frozen
 
-        def init_training_schedulers(self, num_timesteps=1000):  # noqa: ARG002
-            return None
-
-        def set_training_runtime(self, **kwargs):  # noqa: ARG002
+        def setup_training(self, training_cfg):  # noqa: ARG002
             return None
 
     holder = {}

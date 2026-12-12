@@ -5,8 +5,10 @@
     python scripts/tools/smoke_test.py --experiment vla_driving_smoke --direct --steps 3
 
 Stages:
-  1. storage  — generate the synthetic clip + stats under
-                outputs/dummy_driving_storage (skipped when present, --force rebuilds);
+  1. storage  — generate the synthetic 30s @ 10 Hz clip under
+                outputs/dummy_driving_storage (skipped when present, --force
+                rebuilds). The real Lance index + dataset_statistics.json are
+                ingested on first dataset access in stage 2;
   2. data     — build the dataset from the dummy_clip config through the real
                 registry + preprocessor chain, pull one sample, print the
                 PipelineContext shapes the model bridge will consume;
@@ -33,19 +35,24 @@ DEFAULT_STORAGE = PROJECT_ROOT / "outputs" / "dummy_driving_storage"
 
 
 def ensure_storage(root: Path, force: bool) -> None:
-    """Stage 1: synthetic clip + stats under ``root`` (idempotent)."""
-    from openwam.dataloader.utils.synthetic_clip import build_synthetic_clip, write_dummy_stats
+    """Stage 1: synthetic clip under ``root`` (idempotent).
 
-    if (root / "raw_clips").is_dir() and not force:
-        print(f"[smoke 1/3] storage exists: {root}")
-        return
+    The Lance index + ``dataset_statistics.json`` are ingested on first dataset
+    access (stage 2) by ``DummyDrivingDataset`` through the real ingest core;
+    ``--force`` wipes the whole root so the clip, index and stats all regenerate.
+    """
+    from openwam.dataloader.utils.synthetic_clip import build_synthetic_clip
+
     if force and root.exists():
         import shutil
 
         shutil.rmtree(root)
-    build_synthetic_clip(root)
-    stats = write_dummy_stats(root)
-    print(f"[smoke 1/3] storage generated: {root} (stats: {stats.name})")
+    if (root / "raw_clips").is_dir():
+        print(f"[smoke 1/3] storage exists: {root}")
+        return
+    print(f"[smoke 1/3] generating synthetic clip at {root}")
+    build_synthetic_clip(root, n_frames=300, fps=10)
+    print("[smoke 1/3] clip generated (lance index + stats build on first dataset access)")
 
 
 def check_data_layer(configs_dir: Path, experiment: str) -> None:

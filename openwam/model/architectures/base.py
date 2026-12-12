@@ -100,6 +100,24 @@ logger = logging.getLogger(__name__)
 # to avoid tied-weight deduplication complexity.
 VLM_STATE_DICT_PREFIX = "vlm_backbone."
 
+# Discrete denoising grid size for the training-time sigma buffer. Owned by
+# the architecture: the trainer must not carry denoising constants.
+_NUM_TRAIN_TIMESTEPS = 1000
+
+
+def _cfg_value(cfg, key: str, default=None):
+    """Read ``key`` from a dict-like or attr-style config, with a default.
+
+    Local twin of ``openwam.train.utils.training_utils.cfg_get``: the model
+    layer must not import from ``openwam.train``, so training configs handed
+    over by the trainer are read through this helper instead.
+    """
+    if cfg is None:
+        return default
+    if hasattr(cfg, "get"):
+        return cfg.get(key, default)
+    return getattr(cfg, key, default)
+
 
 def _exclude_vlm_from_state_dict(state_dict: dict[str, "Tensor"]) -> dict[str, "Tensor"]:
     """Filter out VLM backbone parameters from a state dict.
@@ -196,9 +214,9 @@ class BaseArchitecture(ABC, nn.Module):
         self._device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self._dtype = torch.bfloat16
 
-        # Forward-time training runtime flags. Trainer calls
-        # ``set_training_runtime`` once during construction so ``prepare_inputs``
-        # can read these without the trainer having to thread them through.
+        # Forward-time training runtime flags. ``setup_training`` resolves
+        # these from the training config so ``prepare_inputs`` can read them
+        # without the trainer having to thread them through.
         self._use_gradient_checkpointing = False
         self._use_gradient_checkpointing_offload = False
         self._max_timestep_boundary = 1.0
@@ -492,14 +510,39 @@ class BaseArchitecture(ABC, nn.Module):
     ) -> None:
         """Set forward-time training flags consumed by ``prepare_inputs``.
 
-        Trainers call this once during construction. Keeping these on the
-        architecture keeps ``prepare_inputs(batch)`` self-contained — the
-        trainer no longer needs to thread these flags through every loss call.
+        Called by :meth:`setup_training`; keeping these on the architecture
+        keeps ``prepare_inputs(batch)`` self-contained — the trainer no longer
+        needs to thread these flags through every loss call.
         """
         self._use_gradient_checkpointing = bool(use_gradient_checkpointing)
         self._use_gradient_checkpointing_offload = bool(use_gradient_checkpointing_offload)
         self._max_timestep_boundary = float(max_timestep_boundary)
         self._min_timestep_boundary = float(min_timestep_boundary)
+
+    def setup_training(self, training_cfg) -> None:
+        """Single trainer-facing hook for algorithm-specific training setup.
+
+        The trainer hands over the generic ``cfg.training`` node and stays free
+        of denoising specifics. This method owns every algorithm-dependent
+        choice — the discrete sigma grid (:meth:`init_training_schedulers`,
+        which also applies the per-stream α-shift) and the timestep sampling
+        window — plus the generic activation-checkpointing switches that
+        :meth:`set_training_runtime` stores for ``prepare_inputs``.
+
+        Architectures without a denoising contract may override this with a
+        no-op; the default stays safe for them because
+        :meth:`init_training_schedulers` skips backbones that carry no
+        scheduler.
+        """
+        self.init_training_schedulers(_NUM_TRAIN_TIMESTEPS)
+        self.set_training_runtime(
+            use_gradient_checkpointing=bool(_cfg_value(training_cfg, "use_gradient_checkpointing", False)),
+            use_gradient_checkpointing_offload=bool(
+                _cfg_value(training_cfg, "use_gradient_checkpointing_offload", False)
+            ),
+            max_timestep_boundary=float(_cfg_value(training_cfg, "max_timestep_boundary", 1.0)),
+            min_timestep_boundary=float(_cfg_value(training_cfg, "min_timestep_boundary", 0.0)),
+        )
 
     # --- Unified 4-method architecture contract (spec_zh.md §6.1) ---
 

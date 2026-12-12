@@ -56,7 +56,7 @@ def build_chain(storage):
 def test_chain_produces_all_processed_slots(storage):
     out = build_chain(storage).process(make_data(storage))
     assert "raw_images" not in out and "raw_ego_history" not in out  # consumed (popped)
-    assert out[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"].shape == (6, 3, 16, 24)
+    assert out[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"].shape == (6, 3, 512, 1024)
     assert 0.0 <= float(out[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"].max()) <= 1.0
     # D_state after quat->rot6d: speed + yaw_rate + 6 = 8
     assert out[DatasetKey.EGO_STATE_TENSOR].shape == (3, 8)

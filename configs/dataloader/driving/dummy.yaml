@@ -1,19 +1,37 @@
-# Track B debug twin: synthetic storage + in-memory index, no lance package
-# and no real ingest needed (see openwam/dataloader/dataset/dummy_dataset.py).
-# Launch via scripts/tools/smoke_test.py (+experiment=wam_driving_smoke).
+# Track B debug twin: a synthetic 30s @ 10 Hz clip ingested through the REAL
+# reusable core (utils/ingest.build_driving_index) into a genuine Lance index +
+# dataset_statistics.json, then read by DummyDrivingDataset — an
+# AutoDrivingDataset subclass (see dataset/driving/dummy_dataset.py). Requires
+# the ``driving`` extra (pylance). Launch via scripts/tools/smoke_test.py
+# (+experiment=wam_driving_smoke).
 #
 # The preprocessor chain below is the smoke-tuned variant of
 # preprocessors/driving_default.yaml: wam_canvas layout (the Wan-bridge path,
-# spec §6.2) at a %32 canvas, 5-frame windows (TI2V VAE needs (T-1)%4==0),
-# and topic_sync t_hist/rot6d matching the dummy stats (D_state=8 =
-# speed + yaw_rate + quat->rot6d).
+# spec §6.2) at a %32 canvas, topic_sync t_hist/rot6d matching the ingested
+# stats (D_state=8 = speed + yaw_rate + quat->rot6d). The Lance index stores ONE
+# current keyframe per camera; multicam_decode.history_offsets derives the model
+# temporal window (current frame + {-3,-6,-9} = 4 frames).
+#
+# NOTE: the Wan2.2-TI2V VAE needs (T-1)%4==0, so the stage-3 GPU WAM training
+# smoke wants a 5-frame window (history_offsets: [-3,-6,-9,-12]); the data layer
+# (stages 1-2, --no-train) and the VLA/standard_tensor path run fine at 4 frames.
 type: dummy_clip
 
-dataset_dir: outputs/dummy_driving_storage   # auto-generated when missing (raw_clips/clipA + stats)
-dataset_name: dummy_clip
+dataset_dir: outputs/dummy_driving_storage   # auto-generated when missing (raw_clips/clipA + lance index + stats)
+dataset_name: dummy_driving_v0               # -> lance_indices/dummy_driving_v0.lance
 stats_path: ${dataloader.dataset_dir}/dataset_statistics.json
 
-num_samples: 4              # synthetic index rows (all over one generated clip)
+# Ingest knobs (build_driving_index): 30s clip, anchors at 3/10/17/24s -> 4 rows.
+cams: null                    # default: synthetic_clip.CAMERA_LAYOUT (all 7)
+anchor_start_us: 3000000
+anchor_stride_us: 7000000
+t_pred: 60                    # 6s @ 10 Hz future trajectory -> gt width 180
+dt_pred_us: 100000
+rot6d_source: yaw_quat        # must match topic_sync.rot6d_source (D_state = 8)
+stats_mode: q99
+force: false                  # true -> rebuild the clip + index
+
+num_samples: 4                # upper bound over the 4 ingested keyframe rows
 scene_tags: null
 
 preprocessor_chain:
@@ -22,9 +40,10 @@ preprocessor_chain:
       kwargs:
         color_jitter: null
         lru_size: 4
+        history_offsets: [-3, -6, -9]   # current frame + 3 history -> T=4 (changeable)
     - name: topic_sync
       kwargs:
-        t_hist: 3                     # == dummy stats T_hist
+        t_hist: 3
         stride_us: 50000
         tolerance_us: null
         overflow: nearest
@@ -34,8 +53,8 @@ preprocessor_chain:
         stats_path: ${dataloader.stats_path}
     - name: multiview_image
       kwargs:
-        mode: wam_canvas              # 3-cam composite canvas for the Wan bridge
-        camera_layout: [cam_front, cam_left, cam_rear]
+        mode: wam_canvas              # 3-of-7-cam composite canvas for the Wan bridge
+        camera_layout: [cam_front, cam_front_left, cam_rear]   # top / bot-left / bot-right slots
         canvas_size: [96, 128]        # [H, W], both %32 == 0
     - name: vla_prompt                # tokenizer=null -> raw-string prompt (WAM text encode)
       kwargs:

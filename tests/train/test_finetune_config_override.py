@@ -275,10 +275,7 @@ def test_trainer_reads_freeze_from_the_merged_cfg(tmp_path, monkeypatch):
             frozen["names"] = list(names)
             return []
 
-        def init_training_schedulers(self, n):
-            pass
-
-        def set_training_runtime(self, **kw):
+        def setup_training(self, training_cfg):
             pass
 
         def load_checkpoint(self, weights):

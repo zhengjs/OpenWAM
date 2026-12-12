@@ -1,9 +1,11 @@
-"""``tools/ingest_lance.py`` dry-run on a synthetic storage root.
+"""``tools/ingest_lance.py`` + ``utils.ingest.build_driving_index`` on a
+synthetic 30s @ 10 Hz storage root.
 
-The lance WRITE path needs the lance package (absent on robot-only hosts);
-the dry-run covers anchor matching, ego-frame GT projection, instruction
-folding, and dataset_statistics.json emission — everything except the final
-``lance.write_table``.
+The lance WRITE path needs the lance package (absent on robot-only hosts); the
+dry-run / ``write_lance=False`` path covers anchor matching (the index now
+stores ONE current keyframe per camera), ego-frame GT projection, instruction
+folding, and ``dataset_statistics.json`` emission — everything except the final
+``lance.write_dataset``.
 """
 
 import json
@@ -17,6 +19,14 @@ from tests.integration.conftest_driving import build_synthetic_clip
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+# 30s clip @ 10 Hz -> frame idx = t * 10; anchors at 3/10/17/24s (start 3s +
+# stride 7s) land on frames 30/100/170/240 -> exactly 4 keyframe rows.
+INGEST_ARGS = (
+    "--anchor-start-us", "3000000", "--anchor-stride-us", "7000000",
+    "--t-pred", "60", "--dt-pred-us", "100000", "--rot6d-source", "yaw_quat",
+)
+EXPECTED_FRAMES = [30, 100, 170, 240]
+
 
 @pytest.fixture(scope="module")
 def storage(tmp_path_factory):
@@ -27,9 +37,7 @@ def run_ingest(root, *extra):
     return subprocess.run(
         [sys.executable, str(REPO_ROOT / "tools" / "ingest_lance.py"),
          "--storage-root", str(root), "--dataset-name", "dsA",
-         "--cams", "cam_front", "--t-obs", "4", "--t-pred", "5",
-         "--dt-pred-us", "200000", "--anchor-stride-us", "1000000",
-         "--rot6d-source", "yaw_quat", "--dry-run", *extra],
+         "--cams", "cam_front", *INGEST_ARGS, "--dry-run", *extra],
         capture_output=True, text=True, cwd=str(REPO_ROOT),
     )
 
@@ -37,12 +45,12 @@ def run_ingest(root, *extra):
 def test_dry_run_writes_stats_and_reports_samples(storage):
     result = run_ingest(storage["root"])
     assert result.returncode == 0, result.stderr
-    assert "[dry-run] 5 samples" in result.stdout  # 5s clip @ 1s anchor stride
+    assert "[dry-run] 4 samples" in result.stdout  # 30s clip, anchors at 3/10/17/24s
 
     stats = json.loads((storage["root"] / "dataset_statistics.json").read_text())
     # speed + yaw_rate + rot6d(6) after the quat conversion
     assert stats["D_state"] == 8
-    assert (stats["T_hist"], stats["T_pred"], stats["D_action"]) == (1, 5, 3)
+    assert (stats["T_hist"], stats["T_pred"], stats["D_action"]) == (1, 60, 3)
     for key in ("min", "max", "q01", "q99", "mean", "std"):
         assert len(stats["ego_state"][key]) == 8
         assert len(stats["trajectory"][key]) == 3
@@ -50,4 +58,49 @@ def test_dry_run_writes_stats_and_reports_samples(storage):
 
 def test_no_lance_write_in_dry_run(storage):
     run_ingest(storage["root"])
-    assert not (storage["root"] / "lance_indices").exists()
+    # The dry-run dataset must not be materialized as a lance index.
+    assert not (storage["root"] / "lance_indices" / "dsA.lance").exists()
+
+
+def test_build_driving_index_stores_single_current_frame(storage):
+    """``write_lance=False``: 4 rows, each storing ONE current keyframe index per
+    camera, a full 60-step future trajectory, and an all-valid mask."""
+    from openwam.dataloader.utils.ingest import build_driving_index
+
+    result = build_driving_index(
+        storage["root"], "dsB", ["cam_front"],
+        anchor_start_us=3_000_000, anchor_stride_us=7_000_000,
+        t_pred=60, dt_pred_us=100_000, rot6d_source="yaw_quat",
+        write_lance=False,
+    )
+    rows = result["rows"]
+    assert result["lance_uri"] is None
+    assert len(rows) == 4
+    assert [r["cam_frame_offsets"]["cam_front"][0] for r in rows] == EXPECTED_FRAMES
+    for row in rows:
+        assert len(row["cam_frame_offsets"]["cam_front"]) == 1  # current frame only
+        assert len(row["gt_future_traj_ego"]) == 60 * 3
+        assert len(row["valid_mask"]) == 60
+        assert sum(row["valid_mask"]) == 60  # 30s localization covers the 6s future
+    # Real projected trajectory is non-degenerate (straight cruise + slight wiggle).
+    traj = rows[0]["gt_future_traj_ego"]
+    assert max(abs(v) for v in traj) > 0.0
+
+
+def test_build_driving_index_writes_lance(storage):
+    lance = pytest.importorskip("lance", reason="driving extra (pylance) not installed")
+    from openwam.dataloader.utils.ingest import build_driving_index
+
+    result = build_driving_index(
+        storage["root"], "dsC", ["cam_front"],
+        anchor_start_us=3_000_000, anchor_stride_us=7_000_000,
+        t_pred=60, dt_pred_us=100_000, rot6d_source="yaw_quat",
+        write_lance=True,
+    )
+    uri = result["lance_uri"]
+    assert uri is not None and Path(uri).exists()
+    table = lance.dataset(uri).to_table()
+    assert table.num_rows == 4
+    row0 = table.slice(0, 1).to_pylist()[0]
+    assert len(row0["cam_frame_offsets"]["cam_front"]) == 1
+    assert len(row0["gt_future_traj_ego"]) == 180

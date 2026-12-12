@@ -103,6 +103,7 @@ class IterMixtureDataset(BaseDataset):
                 )
         self._strict_action_dim = strict_action_dim
 
+        # plan_di: dataset index plan, plan_si: sample index plan
         self._plan_di: Optional[np.ndarray] = None
         self._plan_si: Optional[np.ndarray] = None
 
@@ -374,6 +375,20 @@ class WeightAnnealingSampler(Sampler[int]):
                 f"WeightAnnealingSampler: schedule mismatch (ckpt={state_dict['schedule']!r}, "
                 f"current={self._schedule!r})"
             )
+        # Plan-shaping params: drift here silently changes the remaining stream
+        # (weights set each step's draw distribution, seeds the RNG streams).
+        for key, attr in (("weight_start", "_start"), ("weight_end", "_end")):
+            if [float(w) for w in state_dict[key]] != getattr(self, attr).tolist():
+                raise ValueError(
+                    f"WeightAnnealingSampler: {key} mismatch (ckpt={state_dict[key]}, "
+                    f"current={getattr(self, attr).tolist()})"
+                )
+        for key in ("seed", "sample_seed"):
+            if int(state_dict[key]) != getattr(self, f"_{key}"):
+                raise ValueError(
+                    f"WeightAnnealingSampler: {key} mismatch (ckpt={state_dict[key]}, "
+                    f"current={getattr(self, f'_{key}')})"
+                )
         cursors = [int(c) for c in state_dict["cursors"]]
         if len(cursors) != self._n_src:
             raise ValueError(f"WeightAnnealingSampler: cursors length {len(cursors)} != sources {self._n_src}")

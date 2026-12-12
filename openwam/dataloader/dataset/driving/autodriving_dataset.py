@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import List, Optional, Sequence
 
 import numpy as np
-import torch
 
 from openwam.contracts.config_schema import PreprocessorChainConfig
 from openwam.contracts.data_contract import PipelineContext
@@ -62,6 +61,49 @@ def _load_calib(clip_uri: str) -> str:
 
 class AutoDrivingDataset(BaseDataset):
     """One ``<dataset_name>.lance`` index; samples are Lance rows + raw clips.
+
+    On-disk layout produced by ``utils/ingest.build_driving_index`` (one index
+    row per (clip, anchor); heavy media stays in the clip dir, the index holds
+    only per-sample lookup columns)::
+
+        <dataset_dir>/                              # storage_root
+        ├── lance_indices/
+        │   └── <dataset_name>.lance                # this dataset's URI
+        ├── dataset_statistics.json                 # {"mode", "ego_state"/"trajectory":
+        │                                           #  {min,max,q01,q99,mean,std},
+        │                                           #  "T_hist","D_state","T_pred","D_action"}
+        └── raw_clips/
+            └── <clip_id>/                          # each ``clip_uri`` row value points here
+                ├── cams/
+                │   ├── cam_front.mp4               # one H.264 mp4 per camera; frame PTS (ns)
+                │   └── ...                         # IS the frame's exposure timestamp
+                ├── topics/
+                │   ├── ego_motion.parquet          # timestamp_ns + ego state columns (speed,
+                │   │                               #  yaw_rate, yaw_quat, ...) concatenated
+                │   │                               #  in schema order → ego state vector
+                │   ├── localization.parquet        # timestamp_ns, x, y, yaw (world frame)
+                │   └── navigation.parquet          # timestamp_ns, instruction[, cot_text]
+                └── calib.json                      # {"cameras": {cam: {"intrinsics": 3x3,
+                                                    #              "extrinsics": 4x4}}}
+
+    One index row (fixed schema, spec_data_zh.md §4.3)::
+
+        sample_id           "clipA_1700000000000000000"    # "<clip_id>_<anchor_ns>"
+        clip_uri            "/abs/path/raw_clips/clipA"
+        anchor_timestamp_us 170000000000000                # int64 microseconds
+        cam_frame_offsets   {"cam_front": [12], "cam_rear": [12]}   # struct<cam: list<int64>>;
+                            ONLY the current keyframe index per camera — the observation/
+                            history window is derived downstream by
+                            ``MultiCamVideoDecoder.history_offsets``. Lance has no Map
+                            type, so it is a fixed-camera-set struct; readers do
+                            ``dict(row)`` and also tolerate the map form.
+        nav_instruction     "merge onto the highway"       # "" when absent
+        cot_text            "check mirrors..." | None
+        scene_tags          ["urban"]
+        sample_weight       1.0
+        gt_future_traj_ego  [T_pred * 3] float32 — flattened [T_pred, 3] (dx, dy, dyaw)
+                            in the anchor's ego frame
+        valid_mask          [T_pred] int8 (0 = step beyond the localization horizon)
 
     Args:
         lance_uri:      Path to the ``.lance`` dataset (or ``dataset_dir`` +

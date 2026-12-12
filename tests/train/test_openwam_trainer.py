@@ -4,8 +4,10 @@ Uses mock pipeline and tiny architecture to avoid GPU / real weights dependency.
 All tests run on CPU.
 """
 
+import contextlib
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -13,6 +15,7 @@ import torch.nn as nn
 
 from openwam.model.architectures.dual_system import DualSystemCrossAttnArchitecture
 from openwam.model.video_backbone.base import BlockLoopState, VideoBackbone
+from openwam.train import openwam_trainer as trainer_module
 from openwam.train.openwam_trainer import OpenWAMTrainer
 
 # ---------------------------------------------------------------------------
@@ -794,3 +797,132 @@ def test_ddp_wrapper_would_crash_without_unwrap():
     wrapper = _DDPLikeWrapper(_FakeArch())
     with pytest.raises(AttributeError):
         wrapper.set_dtype_device(torch.float32, torch.device("cpu"))
+
+
+# ==== train() stop modes: epoch-based vs iter-based ====
+# The two loops live inside train(), so they are exercised through it with every
+# dependency stubbed: only the stop-mode dispatch and the loop control matter.
+
+
+class _LoopAccelerator:
+    """Minimal Accelerator for the train() loop: no device / distributed work."""
+
+    num_processes = 1
+    process_index = 0
+    is_main_process = True
+    sync_gradients = True
+
+    def accumulate(self, model):
+        return contextlib.nullcontext()
+
+    def backward(self, loss):
+        pass
+
+
+class _LoopOptimizer:
+    def __init__(self):
+        self.param_groups = [{"params": [], "lr": 1e-4}]
+
+    def step(self):
+        pass
+
+    def zero_grad(self):
+        pass
+
+
+def _loop_trainer(monkeypatch, tmp_path, *, num_epochs, max_steps, batches_per_epoch, debug=False):
+    """Trainer shell whose ``train()`` runs against stubs; returns ``(trainer, calls)``.
+
+    ``calls`` records ``(epoch, global_step)`` for every logged micro-step.
+    """
+    trainer = OpenWAMTrainer.__new__(OpenWAMTrainer)
+    trainer.cfg = SimpleNamespace(
+        training=SimpleNamespace(
+            num_epochs=num_epochs,
+            max_steps=max_steps,
+            debug=debug,
+            batch_size=2,
+            gradient_accumulation_steps=1,
+            max_grad_norm=None,
+            save_steps=None,
+            keep_last_k_ckpts=1,
+            save_full_states_for_resume=False,
+            resume_ckpt_path=None,
+        )
+    )
+    trainer.dataset = None
+    trainer.architecture = object()
+    trainer.accelerator = _LoopAccelerator()
+    trainer._active_sampler = None
+    trainer._run_seed = None
+    trainer.build_optimizer = lambda: _LoopOptimizer()
+    trainer.build_dataloader = lambda batch_size: list(range(batches_per_epoch))
+    trainer.build_lr_scheduler = lambda optimizer, total_opt_steps, debug=False: None
+    trainer.setup_output_dir = lambda debug, resume_path: (str(tmp_path), None)
+    trainer.prepare_accelerate = lambda optimizer, dataloader, scheduler: (optimizer, dataloader, scheduler)
+    trainer.compute_loss = lambda batch: {
+        "total": torch.tensor(1.0),
+        "video": torch.tensor(0.0),
+        "action": torch.tensor(0.0),
+    }
+    calls = []
+    trainer.log_step = lambda **kwargs: calls.append((kwargs["epoch"], kwargs["global_step"]))
+    trainer.finish_training = lambda *args, **kwargs: None
+
+    monkeypatch.setattr(trainer_module, "reduce_step_metrics", lambda *args, **kwargs: {})
+    monkeypatch.setattr(trainer_module, "init_wandb", lambda cfg: None)
+    monkeypatch.setattr(trainer_module, "save_weights", lambda *args, **kwargs: None)
+    monkeypatch.setattr(trainer_module, "manage_checkpoints", lambda *args, **kwargs: None)
+    return trainer, calls
+
+
+def test_train_rejects_both_horizons(monkeypatch, tmp_path):
+    trainer, _ = _loop_trainer(monkeypatch, tmp_path, num_epochs=5, max_steps=100, batches_per_epoch=2)
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        trainer.train()
+
+
+def test_train_rejects_no_horizon(monkeypatch, tmp_path):
+    trainer, _ = _loop_trainer(monkeypatch, tmp_path, num_epochs=None, max_steps=None, batches_per_epoch=2)
+    with pytest.raises(ValueError, match="both unset"):
+        trainer.train()
+
+
+def test_train_epoch_mode_runs_every_epoch(monkeypatch, tmp_path):
+    """Epoch-based: exactly ``num_epochs`` passes, no step cap."""
+    trainer, calls = _loop_trainer(monkeypatch, tmp_path, num_epochs=2, max_steps=None, batches_per_epoch=3)
+
+    trainer.train()
+
+    assert [epoch for epoch, _ in calls] == [0, 0, 0, 1, 1, 1]
+
+
+def test_train_step_mode_restarts_loader_until_max_steps(monkeypatch, tmp_path):
+    """Iter-based: restart the loader until ``global_step`` reaches ``max_steps``."""
+    trainer, calls = _loop_trainer(monkeypatch, tmp_path, num_epochs=None, max_steps=4, batches_per_epoch=3)
+
+    trainer.train()
+
+    assert [epoch for epoch, _ in calls] == [0, 0, 0, 1]
+    assert calls[-1][1] == 4
+
+
+def test_train_step_mode_raises_when_epoch_yields_no_batches(monkeypatch, tmp_path):
+    """An exhausted sampler plan must fail loudly instead of spinning forever."""
+    trainer, calls = _loop_trainer(monkeypatch, tmp_path, num_epochs=None, max_steps=4, batches_per_epoch=0)
+
+    with pytest.raises(RuntimeError, match="yielded no batches"):
+        trainer.train()
+
+    assert calls == []
+
+
+def test_train_debug_without_horizon_runs_20_steps(monkeypatch, tmp_path):
+    """Debug with no explicit horizon falls back to a 20-step iter-based run."""
+    trainer, calls = _loop_trainer(
+        monkeypatch, tmp_path, num_epochs=None, max_steps=None, batches_per_epoch=5, debug=True
+    )
+
+    trainer.train()
+
+    assert len(calls) == 20

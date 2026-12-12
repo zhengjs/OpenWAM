@@ -21,12 +21,14 @@ Usage:
     trainer.train()
 """
 
-import itertools
 import logging
 import math
+import time as _time
+
 import os
 
 import torch
+from tqdm import tqdm
 from omegaconf import DictConfig
 
 from openwam.contracts.data_contract import ModelInputBatch
@@ -183,31 +185,32 @@ class OpenWAMTrainer:
         for name in self.architecture.freeze_modules(freeze_list):
             logger.info("Frozen: %s", name)
 
-        # Initialize all schedulers (video + action) inside architecture
-        self.architecture.init_training_schedulers(1000)
+        # Hand the generic training config to the architecture: it owns every
+        # algorithm-specific setup step (denoise scheduler grids, timestep
+        # sampling window, activation checkpointing), so the trainer stays a
+        # framework-agnostic training loop.
+        self.architecture.setup_training(t)
 
         # Loss weights from the training config
         self.lambda_video = float(t.lambda_video)
         self.lambda_action = float(t.lambda_action)
-
-        # Push forward-time training flags onto the architecture so prepare_inputs
-        # is self-contained.
-        self.architecture.set_training_runtime(
-            use_gradient_checkpointing=bool(t.use_gradient_checkpointing),
-            use_gradient_checkpointing_offload=bool(t.use_gradient_checkpointing_offload),
-            max_timestep_boundary=float(t.max_timestep_boundary),
-            min_timestep_boundary=float(t.min_timestep_boundary),
-        )
 
         self.model = self  # self-reference some external callers expect
 
         is_main = self.accelerator is None or self.accelerator.is_main_process
         log_parameter_counts(self.architecture, is_main=is_main)
 
-    # (2) Driver — build optimizer/dataloader/scheduler -> setup dir -> accelerate prepare
-    #     -> (resume) -> epoch/step loop{compute_loss -> log_step -> save} -> finish_training.
+    # (2) Driver — resolve mode -> build optimizer/dataloader/scheduler -> setup dir
+    #     -> accelerate prepare -> (resume) -> dispatch to the epoch or step loop
+    #     -> finish_training.
     def train(self, num_epochs: int = None, max_steps: int = None):
         """Run the training loop (HuggingFace Accelerate distributed).
+
+        Two mutually exclusive stop modes:
+          - epoch-based (``num_epochs``): run exactly ``num_epochs`` passes.
+          - iter-based (``max_steps``): run until ``global_step`` reaches
+            ``max_steps`` (micro-steps), restarting the dataloader as needed.
+        Setting both is rejected so the stop condition is never ambiguous.
 
         Three entry modes (train.yaml finetune/resume fields): fresh, finetune warm-start
         (weights loaded at construction), or resume (load full state after prepare).
@@ -216,21 +219,28 @@ class OpenWAMTrainer:
         num_epochs = num_epochs or cfg_get(t, "num_epochs", None)
         num_epochs = int(num_epochs) if num_epochs is not None else None
         max_steps = max_steps or getattr(t, "max_steps", None)
+        max_steps = int(max_steps) if max_steps else None
+        debug = bool(getattr(t, "debug", False))
+        if num_epochs is None and max_steps is None:
+            if debug:
+                # Debug with no explicit horizon: fall back to a short iter-based run.
+                max_steps = 20
+                logger.info("DEBUG mode: no explicit horizon, defaulting to iter-based max_steps=%d", max_steps)
+            else:
+                raise ValueError(
+                    "training.num_epochs and training.max_steps are both unset; "
+                    "set num_epochs for epoch-based training, or max_steps for iter-based training."
+                )
+        if num_epochs is not None and max_steps is not None:
+            raise ValueError(
+                "training.num_epochs and training.max_steps are mutually exclusive; "
+                "set num_epochs for epoch-based training, or max_steps for iter-based training."
+            )
+
+        epoch_mode = num_epochs is not None
+
         batch_size = int(t.batch_size)
         grad_accum = int(t.gradient_accumulation_steps)
-
-        debug = bool(getattr(t, "debug", False))
-        if debug:
-            max_steps = int(max_steps) if max_steps else 20
-            save_steps_override = min(10, int(max_steps))
-            logger.info("DEBUG mode: max_steps=%d, save@%d, constant LR", max_steps, save_steps_override)
-
-        # num_epochs=null means step-only training: max_steps is the sole stop condition.
-        if num_epochs is None and not max_steps:
-            raise ValueError(
-                "training.num_epochs and training.max_steps are both unset; "
-                "set num_epochs, or set max_steps for step-only training."
-            )
 
         # finetune/resume validation + architecture construction happen in
         # __init__ (self-contained ckpt-dir path); only resume needs a path here.
@@ -242,22 +252,21 @@ class OpenWAMTrainer:
         max_grad_norm = float(t.max_grad_norm) if getattr(t, "max_grad_norm", None) else None
 
         n_proc = self.accelerator.num_processes
-        steps_per_epoch = math.ceil(len(dataloader) / grad_accum)
-        # max_steps counts micro-steps (global_step); convert to optimizer steps for the LR horizon.
-        max_opt_steps = math.ceil(max_steps / grad_accum) if max_steps else None
-        if num_epochs is not None:
+        if epoch_mode:
             # prepare() shards the dataloader ~1/n_proc; fold that in so total_opt_steps is the
-            # per-process optimizer steps the loop actually runs (same unit as max_opt_steps).
-            steps_per_epoch = math.ceil(steps_per_epoch / n_proc)
+            # per-process optimizer steps the loop actually runs.
+            steps_per_epoch = math.ceil(math.ceil(len(dataloader) / grad_accum) / n_proc)
             total_opt_steps = steps_per_epoch * num_epochs
-            if max_opt_steps:
-                total_opt_steps = min(total_opt_steps, max_opt_steps)
         else:
-            total_opt_steps = max_opt_steps
+            # max_steps counts micro-steps (global_step); convert to optimizer steps for the LR horizon.
+            total_opt_steps = math.ceil(max_steps / grad_accum)
         scheduler = self.build_lr_scheduler(optimizer, total_opt_steps, debug=debug)
 
-        if debug:
-            save_steps = save_steps_override
+        if debug and not epoch_mode:
+            # Debug keeps its dense checkpoint cadence on the iter-based path only; an
+            # epoch-based debug run stays on the configured save_steps.
+            save_steps = min(10, max_steps)
+            logger.info("DEBUG mode: iter-based max_steps=%d, save@%d, constant LR", max_steps, save_steps)
         else:
             save_steps = getattr(t, "save_steps", None)
             if save_steps is not None:
@@ -289,17 +298,6 @@ class OpenWAMTrainer:
         is_main = self.accelerator is None or self.accelerator.is_main_process
         wandb_run = None if (debug or not is_main) else init_wandb(self.cfg)
 
-        from tqdm import tqdm
-
-        if num_epochs is not None:
-            total_steps = len(dataloader) * num_epochs
-            if max_steps:
-                total_steps = min(total_steps, max_steps)
-        else:
-            total_steps = max_steps
-
-        import time as _time
-
         opt_step = 0
         global_step = 0
         start_epoch = 0
@@ -310,9 +308,7 @@ class OpenWAMTrainer:
             global_step, opt_step, start_epoch, skip_first = self.resume_if_configured(
                 resume_state_dir, dataloader, grad_accum
             )
-            already_done = (num_epochs is not None and start_epoch >= num_epochs) or (
-                max_steps and global_step >= max_steps
-            )
+            already_done = start_epoch >= num_epochs if epoch_mode else global_step >= max_steps
             if already_done:
                 logger.info("[resume] global_step=%d already complete; finishing.", global_step)
                 self.finish_training(output_path, global_step, save_steps, keep_last_k, is_main, wandb_run)
@@ -326,17 +322,16 @@ class OpenWAMTrainer:
                     skip_first,
                 )
 
-        _step_t0 = _time.monotonic()
+        # Progress-bar horizon: read len() AFTER prepare, which shards the dataloader per rank.
+        total_steps = len(dataloader) * num_epochs if epoch_mode else max_steps
         pbar = tqdm(total=total_steps, desc="Training", unit="step", initial=min(global_step, total_steps))
 
         assert self.accelerator is not None, "OpenWAMTrainer requires an Accelerator"
 
-        # Per-step manual_seed makes timestep + noise sampling in compute_loss
-        # reproducible across runs and ZeRO stages: same (rank, step) -> same RNG,
-        # different ranks at the same step keep in-batch timestep diversity.
-        # Gated on _run_seed so unseeded production runs stay fully stochastic.
-        epochs = itertools.count(start_epoch) if num_epochs is None else range(start_epoch, num_epochs)
-        for epoch in epochs:
+        step_t0 = _time.monotonic()
+
+        def begin_epoch(epoch):
+            """Per-epoch setup: reshuffle hooks + resume batch skipping. Returns the batch iterator."""
             if hasattr(dataloader, "set_epoch"):
                 dataloader.set_epoch(epoch)
             if hasattr(self.dataset, "set_epoch"):
@@ -346,81 +341,122 @@ class OpenWAMTrainer:
             if epoch == start_epoch and skip_first > 0 and self._active_sampler is None:
                 from accelerate import skip_first_batches
 
-                epoch_iter = skip_first_batches(dataloader, skip_first)
-            else:
-                epoch_iter = dataloader
-            for batch in epoch_iter:
-                if self._run_seed is not None:
-                    step_seed = per_step_seed(self._run_seed, rank=self._rank, step=global_step)
-                    torch.manual_seed(step_seed)
-                    if torch.cuda.is_available():
-                        torch.cuda.manual_seed_all(step_seed)
-                with self.accelerator.accumulate(self.architecture):
-                    losses = self.compute_loss(batch)
-                    loss = losses["total"]
-                    self.accelerator.backward(loss)
+                return skip_first_batches(dataloader, skip_first)
+            return dataloader
 
-                    grad_norm = torch.tensor(0.0, device=loss.device)
-                    if self.accelerator.sync_gradients:
-                        if max_grad_norm is not None:
-                            grad_norm_val = self.accelerator.clip_grad_norm_(all_params, max_grad_norm)
-                            grad_norm = torch.tensor(float(grad_norm_val or 0.0), device=loss.device)
-                        optimizer.step()
-                        if scheduler is not None:
-                            scheduler.step()
-                        optimizer.zero_grad()
-                        opt_step += 1
+        def training_step(batch, epoch):
+            """One micro-step: seed -> forward/backward -> optimizer step -> metrics -> log -> maybe save."""
+            nonlocal global_step, opt_step, step_t0
 
-                global_step += 1
+            # Per-step manual_seed makes timestep + noise sampling in compute_loss
+            # reproducible across runs and ZeRO stages: same (rank, step) -> same RNG,
+            # different ranks at the same step keep in-batch timestep diversity.
+            # Gated on _run_seed so unseeded production runs stay fully stochastic.
+            if self._run_seed is not None:
+                step_seed = per_step_seed(self._run_seed, rank=self._rank, step=global_step)
+                torch.manual_seed(step_seed)
+                if torch.cuda.is_available():
+                    torch.cuda.manual_seed_all(step_seed)
+            with self.accelerator.accumulate(self.architecture):
+                losses = self.compute_loss(batch)
+                loss = losses["total"]
+                self.accelerator.backward(loss)
 
-                metrics = reduce_step_metrics(self.accelerator, losses, grad_norm)
+                grad_norm = torch.tensor(0.0, device=loss.device)
+                if self.accelerator.sync_gradients:
+                    if max_grad_norm is not None:
+                        grad_norm_val = self.accelerator.clip_grad_norm_(all_params, max_grad_norm)
+                        grad_norm = torch.tensor(float(grad_norm_val or 0.0), device=loss.device)
+                    optimizer.step()
+                    if scheduler is not None:
+                        scheduler.step()
+                    optimizer.zero_grad()
+                    opt_step += 1
 
-                current_lr = optimizer.param_groups[0]["lr"]
-                _now = _time.monotonic()
-                steps_per_sec = 1.0 / max(_now - _step_t0, 1e-9)
-                _step_t0 = _now
+            global_step += 1
 
-                self.log_step(
-                    metrics=metrics,
-                    global_step=global_step,
-                    opt_step=opt_step,
-                    epoch=epoch,
-                    lr=current_lr,
-                    steps_per_sec=steps_per_sec,
-                    batch_size=batch_size,
-                    pbar=pbar,
-                    wandb_run=wandb_run,
-                    debug=debug,
-                    output_path=output_path,
-                )
+            metrics = reduce_step_metrics(self.accelerator, losses, grad_norm)
 
-                # save_steps: write the weights line (+ the resumable full state when
-                # save_full_states_for_resume=true), then prune in lockstep.
-                if save_steps and global_step > 0 and global_step % save_steps == 0:
-                    save_weights(self.accelerator, self.architecture, output_path, global_step, final=False)
-                    if save_full_states_for_resume:
-                        save_full_state(
-                            self.accelerator,
-                            output_path,
-                            global_step,
-                            opt_step,
-                            epoch,
-                            sampler=self._active_sampler,
-                        )
-                    if is_main:
-                        manage_checkpoints(output_path, keep_last_k)
+            current_lr = optimizer.param_groups[0]["lr"]
+            _now = _time.monotonic()
+            steps_per_sec = 1.0 / max(_now - step_t0, 1e-9)
+            step_t0 = _now
 
-                if max_steps and global_step >= max_steps:
-                    pbar.close()
-                    self.finish_training(output_path, global_step, save_steps, keep_last_k, is_main, wandb_run)
-                    return
+            self.log_step(
+                metrics=metrics,
+                global_step=global_step,
+                opt_step=opt_step,
+                epoch=epoch,
+                lr=current_lr,
+                steps_per_sec=steps_per_sec,
+                batch_size=batch_size,
+                pbar=pbar,
+                wandb_run=wandb_run,
+                debug=debug,
+                output_path=output_path,
+            )
+
+            # save_steps: write the weights line (+ the resumable full state when
+            # save_full_states_for_resume=true), then prune in lockstep.
+            if save_steps and global_step > 0 and global_step % save_steps == 0:
+                save_weights(self.accelerator, self.architecture, output_path, global_step, final=False)
+                if save_full_states_for_resume:
+                    save_full_state(
+                        self.accelerator,
+                        output_path,
+                        global_step,
+                        opt_step,
+                        epoch,
+                        sampler=self._active_sampler,
+                    )
+                if is_main:
+                    manage_checkpoints(output_path, keep_last_k)
+
+        def run_epochs():
+            """Epoch-based loop: exactly ``num_epochs`` passes, no step cap."""
+            for epoch in range(start_epoch, num_epochs):
+                for batch in begin_epoch(epoch):
+                    training_step(batch, epoch)
+
+        def run_steps():
+            """Iter-based loop: restart the loader until ``global_step`` reaches ``max_steps``.
+
+            A pass that yields zero batches cannot advance ``global_step`` and would
+            spin forever, so it fails loudly instead (e.g. a sampler plan already
+            exhausted by resume).
+            """
+            epoch = start_epoch
+            while global_step < max_steps:
+                consumed = 0
+                for batch in begin_epoch(epoch):
+                    training_step(batch, epoch)
+                    consumed += 1
+                    if global_step >= max_steps:
+                        break
+                if consumed == 0:
+                    raise RuntimeError(
+                        f"Iter-based training stalled: epoch {epoch} yielded no batches "
+                        f"(global_step={global_step}, max_steps={max_steps}). The dataloader / "
+                        "sampler plan is exhausted — check the sampler horizon or the resume position."
+                    )
+                epoch += 1
+
+        if epoch_mode:
+            run_epochs()
+        else:
+            run_steps()
 
         pbar.close()
         self.finish_training(output_path, global_step, save_steps, keep_last_k, is_main, wandb_run)
 
     # (3) Called by train() first — AdamW over the per-module (action/video) LR param groups.
     def _prepare_dataset_schedule(self, *, num_epochs, max_steps, batch_size: int) -> None:
-        """Bind epoch horizon for MixtureDataset or attach WeightAnnealingSampler for IterMixtureDataset."""
+        """Bind epoch horizon for MixtureDataset or attach WeightAnnealingSampler for IterMixtureDataset.
+
+        The two horizons are mutually exclusive, so the sampler plan comes from
+        exactly one of them (no ``min()`` mixing): ``epoch_steps * num_epochs`` in
+        epoch mode, ``max_steps`` in iter mode.
+        """
         if self.dataset is None:
             return
         from openwam.dataloader.dataset.iter_mixture_dataset import IterMixtureDataset, WeightAnnealingSampler
@@ -459,12 +495,10 @@ class OpenWAMTrainer:
 
         total_real = sum(len(d) for d in self.dataset.datasets)
         epoch_steps = max(1, math.ceil(total_real / max(batch_size * world_size, 1)))
-        if max_steps is not None and num_epochs is not None:
-            sampler_steps = min(int(max_steps), epoch_steps * int(num_epochs))
-        elif max_steps is not None:
-            sampler_steps = int(max_steps)
-        else:
+        if num_epochs is not None:
             sampler_steps = epoch_steps * int(num_epochs)
+        else:
+            sampler_steps = int(max_steps)
 
         schedule = (
             str(cfg_get(dl_cfg, "weight_anneal_schedule", cfg_get(dl_cfg, "schedule", "linear")))

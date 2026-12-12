@@ -1,16 +1,28 @@
-# Track B VLA debug config: synthetic storage + in-memory index, no lance
-# package and no real ingest needed. Uses ``standard_tensor`` mode with
-# heterogeneous camera resolutions so Qwen3-VL packing in model.prepare_inputs
-# is exercised end-to-end on both CPU and GPU.
+# Track B VLA debug config: a synthetic 30s @ 10 Hz clip ingested through the
+# REAL reusable core into a genuine Lance index + dataset_statistics.json, read
+# by DummyDrivingDataset (an AutoDrivingDataset subclass). Requires the
+# ``driving`` extra (pylance). Uses ``standard_tensor`` mode with heterogeneous
+# camera resolutions so Qwen3-VL packing in model.prepare_inputs is exercised
+# end-to-end on both CPU and GPU.
 # Launch via:
 #   python scripts/tools/smoke_test.py --experiment vla_driving_smoke --direct
 type: dummy_clip
 
 dataset_dir: outputs/dummy_driving_storage   # auto-generated when missing
-dataset_name: dummy_clip
+dataset_name: dummy_driving_v0               # -> lance_indices/dummy_driving_v0.lance
 stats_path: ${dataloader.dataset_dir}/dataset_statistics.json
 
-num_samples: 8
+# Ingest knobs (build_driving_index): 30s clip, anchors at 3/10/17/24s -> 4 rows.
+cams: null                    # default: synthetic_clip.CAMERA_LAYOUT (all 7)
+anchor_start_us: 3000000
+anchor_stride_us: 7000000
+t_pred: 60                    # 6s @ 10 Hz future trajectory -> gt width 180
+dt_pred_us: 100000
+rot6d_source: yaw_quat        # must match topic_sync.rot6d_source (D_state = 8)
+stats_mode: q99
+force: false                  # true -> rebuild the clip + index
+
+num_samples: 4                # upper bound over the 4 ingested keyframe rows
 scene_tags: null
 
 preprocessor_chain:
@@ -19,9 +31,10 @@ preprocessor_chain:
       kwargs:
         color_jitter: null
         lru_size: 4
+        history_offsets: [-3, -6, -9]   # current frame + 3 history -> T=4 (changeable)
     - name: topic_sync
       kwargs:
-        t_hist: 3                     # == dummy stats T_hist
+        t_hist: 3
         stride_us: 50000
         tolerance_us: null
         overflow: nearest
@@ -32,12 +45,19 @@ preprocessor_chain:
     - name: multiview_image
       kwargs:
         mode: standard_tensor         # per-camera heterogeneous tensors (worker model-agnostic)
+        # Model-input targets (multiples of patch_size * merge_size = 32), downscaled
+        # from the native synthetic_clip.CAMERA_RESOLUTIONS while preserving the
+        # front > side > rear hierarchy — keeps the CPU/GPU smoke fast.
         per_cam_resolution:
-          cam_front: [64, 96]         # multiples of patch_size * merge_size = 32
-          cam_left: [32, 64]
+          cam_front: [64, 128]
+          cam_front_tele: [64, 96]
+          cam_front_left: [64, 96]
+          cam_front_right: [64, 96]
+          cam_rear_left: [32, 64]
+          cam_rear_right: [32, 64]
           cam_rear: [32, 64]
     - name: vla_prompt
       kwargs:
         tokenizer: null               # raw-string prompt; VLM processor handles tokenization
-        camera_tokens: "<cam_front><cam_left><cam_rear>"
+        camera_tokens: "<cam_front><cam_front_tele><cam_front_left><cam_front_right><cam_rear_left><cam_rear_right><cam_rear>"
         use_state2str: false

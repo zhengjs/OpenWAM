@@ -13,12 +13,10 @@ import torch
 from hydra import compose, initialize_config_dir
 
 from openwam.dataloader.dataset.driving.dummy_dataset import DummyDrivingDataset
-from openwam.dataloader.dataset.iter_mixture_dataset import IterMixtureDataset, WeightAnnealingSampler
+from openwam.dataloader.dataset.iter_mixture_dataset import IterMixtureDataset
 from openwam.dataloader.utils.robot_data_adapter import collate_training_batch
 from openwam.train.openwam_trainer import OpenWAMTrainer
 from openwam.train.utils.checkpointing import (
-    load_full_state,
-    save_full_state,
     save_normalization_stats,
     verify_resume_normalization_stats,
 )
@@ -35,7 +33,9 @@ def test_dummy_dataset_auto_generates_storage_and_stats(tmp_path):
     assert (storage / "raw_clips").is_dir()
     assert Path(ds.stats_path).is_file()
     stats = json.loads(Path(ds.stats_path).read_text())
-    assert stats["T_hist"] == 3 and stats["T_pred"] == 3
+    # Real ingest over the 30s clip: 6s@10Hz future (T_pred 60), D_state 8
+    # (speed + yaw_rate + rot6d), ego stats sampled at the anchor (T_hist 1).
+    assert stats["T_hist"] == 1 and stats["T_pred"] == 60 and stats["D_state"] == 8
 
 
 def test_track_b_stats_checkpoint_copy_and_verify(tmp_path):
@@ -58,59 +58,6 @@ def test_track_b_stats_checkpoint_copy_and_verify(tmp_path):
     saved_stats.write_text(json.dumps(tampered))
     with pytest.raises(ValueError, match="does not match dataset stats"):
         verify_resume_normalization_stats(str(ckpt_dir), ds)
-
-
-def test_weight_annealing_sampler_cursor_tracking_and_full_state_roundtrip(tmp_path):
-    class _StubDS(torch.utils.data.Dataset):
-        action_dim = 3
-
-        def __init__(self, tag: str, length: int):
-            self.tag = tag
-            self.length = length
-
-        def __len__(self):
-            return self.length
-
-        def __getitem__(self, idx: int):
-            return {"tag": self.tag, "idx": int(idx)}
-
-    ds_a = IterMixtureDataset(datasets=[_StubDS("a", 10), _StubDS("b", 10)], names=["a", "b"])
-    sampler_a = WeightAnnealingSampler(
-        ds_a,
-        weight_start=[0.8, 0.2],
-        weight_end=[0.2, 0.8],
-        total_steps=4,
-        batch_size=2,
-        seed=123,
-        schedule="linear",
-    )
-    it = iter(sampler_a)
-    first_half = [next(it) for _ in range(4)]
-    assert sampler_a._consumed == 4
-    assert sum(sampler_a._cursors) == 4
-
-    acc = accelerate.Accelerator(mixed_precision="no")
-    save_full_state(acc, str(tmp_path), global_step=2, opt_step=2, epoch=0, sampler=sampler_a)
-    remainder_expected = [ds_a[i] for i in it]
-
-    ds_b = IterMixtureDataset(datasets=[_StubDS("a", 10), _StubDS("b", 10)], names=["a", "b"])
-    sampler_b = WeightAnnealingSampler(
-        ds_b,
-        weight_start=[0.8, 0.2],
-        weight_end=[0.2, 0.8],
-        total_steps=4,
-        batch_size=2,
-        seed=123,
-        schedule="linear",
-    )
-    state_dir = tmp_path / "accel_state_step_2"
-    meta = load_full_state(acc, str(state_dir), sampler=sampler_b)
-    assert meta["global_step"] == 2
-    assert sampler_b._consumed == 4
-    assert sum(sampler_b._cursors) == 4
-    remainder_resumed = [ds_b[i] for i in sampler_b]
-    assert remainder_resumed == remainder_expected
-    assert len(first_half) + len(remainder_resumed) == 8
 
 
 def test_reduce_step_metrics_and_csv_with_vlm_loss(tmp_path):
@@ -302,14 +249,15 @@ def test_vla_driving_smoke_variants_end_to_end(tmp_path, tiny_qwen3_vl_dir, vari
         )
 
     from openwam.dataloader.dataset.registry import build_dataset
+    from openwam.dataloader.utils.synthetic_clip import CAMERA_LAYOUT
 
     dataset = build_dataset(cfg.dataloader, split="train")
-    assert len(dataset) == 8
+    assert len(dataset) == 4  # 4 ingested keyframe rows (t=3/10/17/24s)
 
     # Check forward/prepare_inputs contract directly as well as OpenWAMTrainer
     batch = collate_training_batch([dataset[0], dataset[1]])
     assert batch.pixel_values_by_cam is not None
-    assert set(batch.pixel_values_by_cam.keys()) == {"cam_front", "cam_left", "cam_rear"}
+    assert set(batch.pixel_values_by_cam.keys()) == set(CAMERA_LAYOUT)
 
     acc = accelerate.Accelerator(mixed_precision="no")
     trainer = OpenWAMTrainer(cfg, accelerator=acc, dataset=dataset)

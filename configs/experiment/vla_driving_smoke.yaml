@@ -21,7 +21,7 @@ model:
     action_head:
       action_model_type: MLP
       action_dim: 3                 # == dummy stats D_action
-      action_horizon: 3             # == dummy stats T_pred
+      action_horizon: 60            # == dummy stats T_pred (6s @ 10 Hz future)
       state_dim: 8                  # == dummy stats D_state
 
 training:

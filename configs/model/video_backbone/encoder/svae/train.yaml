@@ -16,7 +16,7 @@ train:
 
   batch_size: 8     # clips per step
   num_epochs: 50
-  max_steps: null   # optional hard cap; null = full num_epochs
+  max_steps: null   # optional hard cap for THIS standalone trainer (num_epochs + cap is allowed here; OpenWAMTrainer's modes are mutually exclusive)
   num_workers: 4
 
   lr: 1.0e-4        # AdamW peak LR

@@ -192,10 +192,11 @@ bash scripts/train.sh model=dual_system dataloader=robot/robotwin \
   dataloader.dataset_dir=<dataset_dir_path> \
   training.output_path=<output_dir_path> \
   training.batch_size=1 \
+  training.num_epochs=null \
   training.max_steps=20
 ~~~
 
-These training fields come from [configs/train.yaml](../../configs/train.yaml); CLI overrides take precedence over the file.
+These training fields come from [configs/train.yaml](../../configs/train.yaml); CLI overrides take precedence over the file. `training.num_epochs` (epoch-based) and `training.max_steps` (iter-based) are mutually exclusive: set exactly one, and null the other.
 Use training.finetune_ckpt_path to warm-start weights into a new run. Use training.resume_ckpt_path only to continue a run that saved full Accelerate state:
 
 ~~~yaml

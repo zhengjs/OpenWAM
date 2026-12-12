@@ -13,7 +13,7 @@ defaults:
 
 training:
   # --- Debug ---
-  debug: false                    # Debug mode: max_steps=20, save@10, constant LR
+  debug: false                    # Debug mode: when NEITHER num_epochs nor max_steps is set, runs iter-based max_steps=20, save@10, constant LR
   debug_num_layers: null          # Non-null: truncate VLM/transformer depth for fast smoke debug
 
   # --- Optimizer ---
@@ -23,8 +23,8 @@ training:
   max_grad_norm: 1.0              # Gradient clipping max norm
 
   # --- Schedule ---
-  num_epochs: 5                   # Total training epochs (null = step-only, driven solely by max_steps)
-  max_steps: null                 # Early stop after N steps (null = no limit; required when num_epochs is null)
+  num_epochs: 5                   # Epoch-based stop: run exactly N passes over the data (mutually exclusive with max_steps)
+  max_steps: null                 # Iter-based stop: run until N micro-steps, restarting the loader as needed (mutually exclusive with num_epochs)
   batch_size: 16                   # Per-GPU batch size
   gradient_accumulation_steps: 1  # Accumulate N micro-batches before optimizer step
 
