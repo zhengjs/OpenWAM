@@ -1,6 +1,6 @@
 """Ego state / trajectory normalization processor (spec_data_zh.md §5).
 
-Consumes the raw slots produced by ``TopicTimeSynchronizer`` (history) and the
+Consumes the raw slots produced by ``TopicSyncProcessor`` (history) and the
 Lance index (``gt_future_traj_ego``), normalizes them with the frozen
 ``dataset_statistics.json`` (§2 contract), and emits the processed slots
 ``ego_state_tensor`` / ``gt_trajectory_norm`` / ``trajectory_mask``.

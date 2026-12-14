@@ -73,6 +73,17 @@ class PipelineContext:
     # [T_pred] or [T_pred, D_action] bool.
     trajectory_mask: Optional[Tensor] = None
 
+    # ── e2e-aligned control supervision (P3; PHYSICAL units, never normalized) ──
+    # The model predicts (a_lon, dyaw); loss weights — not statistics — balance
+    # their magnitudes, so these stay raw. xy / yaw keep flowing through the
+    # normalized ``gt_trajectory_norm`` block above.
+    # [T_pred, 1] longitudinal acceleration (m/s^2).
+    gt_future_alon: Optional[Tensor] = None
+    # [T_pred, 1] raw yaw rate (rad/s).
+    gt_future_dyaw: Optional[Tensor] = None
+    # [6] rollout initial condition (x, y, yaw, v, a, dyaw) at the anchor frame.
+    ego_current_state: Optional[Tensor] = None
+
 
 @dataclass(frozen=True)
 class ModelInputBatch:
@@ -109,6 +120,13 @@ class ModelInputBatch:
     # [B, T_pred] bool, or [B, T_pred, D_action] for per-dim validity (robot
     # 80-D reserved dims). Subsumes action_is_pad.
     trajectory_mask: Optional[Tensor] = None
+
+    # e2e-aligned control supervision, physical units (see PipelineContext).
+    # [B, T_pred, 1] longitudinal acceleration / raw yaw rate.
+    gt_future_alon: Optional[Tensor] = None
+    gt_future_dyaw: Optional[Tensor] = None
+    # [B, 6] rollout initial condition (x, y, yaw, v, a, dyaw).
+    ego_current_state: Optional[Tensor] = None
 
     # [B] float32.
     sample_weights: Optional[Tensor] = None

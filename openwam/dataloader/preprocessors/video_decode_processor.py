@@ -6,7 +6,7 @@ leak into deployment). Produces (dict keys):
 
 - ``raw_images``: ``{cam: [T, H, W, 3] uint8}`` (camera-native resolution)
 - ``frame_timestamps_ns``: PTS-derived per-frame timestamps of the first
-  camera in ``camera_order`` (sync reference for ``TopicTimeSynchronizer``)
+  camera in ``camera_order`` (sync reference for ``TopicSyncProcessor``)
 
 The Lance index stores ONE current keyframe index per camera; ``history_offsets``
 (a config list such as ``[-3, -6, -9]``) expands it to the temporal window the
@@ -31,10 +31,10 @@ from openwam.dataloader.utils.clip_reader import ClipReader
 from openwam.dataloader.preprocessors.base import BasePreprocessor
 from openwam.dataloader.preprocessors.constant import DatasetKey
 
-__all__ = ["MultiCamVideoDecoder"]
+__all__ = ["VideoDecodeProcessor"]
 
 
-class MultiCamVideoDecoder(BasePreprocessor):
+class VideoDecodeProcessor(BasePreprocessor):
     is_training_only = True
     REQUIRED_KEYS = (DatasetKey.CLIP_URI, DatasetKey.CAM_FRAME_OFFSETS,)
     PRODUCED_KEYS = (DatasetKey.RAW_IMAGES, DatasetKey.FRAME_TIMESTAMPS_NS,)

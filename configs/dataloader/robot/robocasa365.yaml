@@ -1,4 +1,4 @@
-type: robocasa365
+type: MultiTaskRoboCasa365Dataset
 
 # Umbrella directory holding the independent native-delta RoboCasa365 LeRobot
 # v3 conversions (atomic + composite) one level down; they share one schema and

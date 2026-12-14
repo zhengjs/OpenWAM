@@ -37,10 +37,25 @@ def _to_pil(frame: np.ndarray) -> Image.Image:
     return Image.fromarray(np.asarray(frame, dtype=np.uint8))
 
 
-def _patchify(img: Image.Image, patch_size: int) -> np.ndarray:
+def _scale(arr: np.ndarray, normalize: Optional[Dict[str, List[float]]]) -> np.ndarray:
+    """uint8 ``[..., 3]`` pixels → float32.
+
+    Without ``normalize`` this is the historical ``/255`` path. With it, the
+    e2e convention applies: ``mean``/``std`` are given in 0-255 units
+    (``(x - mean) / std``), so no ``/255`` is applied.
+    """
+    arr = np.asarray(arr, dtype=np.float32)
+    if normalize is None:
+        return arr / 255.0
+    mean = np.asarray(normalize["mean"], dtype=np.float32)
+    std = np.asarray(normalize["std"], dtype=np.float32)
+    return (arr - mean) / std
+
+
+def _patchify(img: Image.Image, patch_size: int, normalize: Optional[Dict[str, List[float]]]) -> np.ndarray:
     """HF Qwen-VL patchification: ``[H, W, 3]`` uint8 → ``[N, 3*p*p]`` float32
     patches in row-major order (N = (H/p)*(W/p); token merging is model-side)."""
-    arr = np.asarray(img, dtype=np.float32) / 255.0  # [H, W, 3]
+    arr = _scale(np.asarray(img), normalize)  # [H, W, 3]
     h, w = arr.shape[:2]
     arr = arr.reshape(h // patch_size, patch_size, w // patch_size, patch_size, 3)
     arr = arr.transpose(0, 2, 1, 3, 4)  # [Hp, Wp, p, p, 3]
@@ -57,11 +72,18 @@ class MultiViewImageProcessor(BasePreprocessor):
         per_cam_resolution: Optional[Dict[str, List[int]]] = None,
         patch_size: int = 14,
         merge_size: int = 2,
+        normalize: Optional[Dict[str, List[float]]] = None,
     ):
         if mode not in _VISUAL_MODES:
             raise ValueError(f"MultiViewImageProcessor: unknown mode {mode!r}; expected {_VISUAL_MODES}")
         if mode == "wam_canvas" and (camera_layout is None or canvas_size is None):
             raise ValueError("MultiViewImageProcessor: wam_canvas requires camera_layout + canvas_size")
+        if normalize is not None:
+            missing = [k for k in ("mean", "std") if k not in normalize]
+            if missing:
+                raise ValueError(f"MultiViewImageProcessor: normalize requires {missing}")
+            if len(normalize["mean"]) != 3 or len(normalize["std"]) != 3:
+                raise ValueError("MultiViewImageProcessor: normalize mean/std must be 3-element RGB vectors")
         self.mode = mode
         self.camera_layout = camera_layout
         self.canvas_size = tuple(canvas_size) if canvas_size else None
@@ -69,20 +91,29 @@ class MultiViewImageProcessor(BasePreprocessor):
         self.per_cam_resolution = per_cam_resolution
         self.patch_size = int(patch_size)
         self.merge_size = int(merge_size)
+        self.normalize = normalize
 
-    REQUIRED_KEYS = (DatasetKey.RAW_IMAGES,)
+    # Geometry-processed frames (P2) win over the raw decode; either upstream is
+    # acceptable, so the chain declares an any-of group instead of a hard key.
+    REQUIRED_KEYS = ()
+    REQUIRED_ANY_KEYS = ((DatasetKey.PROCESSED_IMAGES, DatasetKey.RAW_IMAGES),)
     PRODUCED_KEYS = (DatasetKey.PIXEL_VALUES, DatasetKey.PIXEL_VALUES_BY_CAM, DatasetKey.IMAGE_GRID_THW,)
 
     def process(self, data: dict) -> dict:
         # Chain-internal transport: consumed via pop (never left for later stages).
-        raw_images = data.pop(DatasetKey.RAW_IMAGES)
+        images = data.pop(DatasetKey.PROCESSED_IMAGES, None)
+        raw_images = data.pop(DatasetKey.RAW_IMAGES, None)
+        if images is None:
+            if raw_images is None:
+                raise KeyError(DatasetKey.RAW_IMAGES)  # neither upstream stage ran
+            images = raw_images
 
         if self.mode == "wam_canvas":
-            data[DatasetKey.PIXEL_VALUES] = self._compose_canvas(raw_images)
+            data[DatasetKey.PIXEL_VALUES] = self._compose_canvas(images)
         elif self.mode == "standard_tensor":
-            data[DatasetKey.PIXEL_VALUES_BY_CAM] = self._per_cam_tensors(raw_images)
+            data[DatasetKey.PIXEL_VALUES_BY_CAM] = self._per_cam_tensors(images)
         else:
-            self._pack_qwen(data, raw_images)
+            self._pack_qwen(data, images)
         return data
 
     # ----- layouts ---------------------------------------------------------------
@@ -101,7 +132,7 @@ class MultiViewImageProcessor(BasePreprocessor):
                 out_w,
                 top_height_ratio=self.top_height_ratio,
             )
-            arr = np.asarray(canvas, dtype=np.float32) / 255.0
+            arr = _scale(np.asarray(canvas), self.normalize)
             frames.append(torch.from_numpy(arr).permute(2, 0, 1))  # [C, H, W]
         return torch.stack(frames, dim=0)  # [T, C, H, W]
 
@@ -115,7 +146,7 @@ class MultiViewImageProcessor(BasePreprocessor):
                 if frames.shape[1] != th or frames.shape[2] != tw:
                     pil = [_to_pil(f).resize((tw, th), Image.BILINEAR) for f in frames]
                     resized = np.stack([np.asarray(p) for p in pil], axis=0)
-            tensor = torch.from_numpy(np.ascontiguousarray(resized, dtype=np.float32) / 255.0)
+            tensor = torch.from_numpy(np.ascontiguousarray(_scale(resized, self.normalize)))
             out[cam] = tensor.permute(0, 3, 1, 2)  # [T, C, H, W]
         return out
 
@@ -131,7 +162,7 @@ class MultiViewImageProcessor(BasePreprocessor):
                 img = _to_pil(frame)
                 if (th, tw) != (h, w):
                     img = img.resize((tw, th), Image.BILINEAR)
-                all_patches.append(_patchify(img, p))
+                all_patches.append(_patchify(img, p, self.normalize))
                 grids.append([1, th // p, tw // p])
         data[DatasetKey.PIXEL_VALUES] = torch.from_numpy(np.concatenate(all_patches, axis=0))
         data[DatasetKey.IMAGE_GRID_THW] = torch.tensor(grids, dtype=torch.long)

@@ -1,4 +1,4 @@
-type: oxe_droid
+type: OxeDroidDataset
 
 # Single LeRobot v3 dataset with meta/eef_stats.json and resolved tasks.parquet.
 # Wrist/mount poses and inverted closedness retain the canonical DROID EEF contract.

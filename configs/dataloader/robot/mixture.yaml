@@ -13,7 +13,7 @@ defaults:
   - robot/interndata_a1@datasets.interndata_a1
   - _self_
 
-type: mixture
+type: MixtureDataset
 
 # manual uses each entry's weight; uniform gives each enabled source equal
 # virtual samples; inverse_size favors smaller sources; proportional samples in

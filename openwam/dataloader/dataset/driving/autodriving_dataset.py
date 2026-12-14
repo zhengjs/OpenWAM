@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import List, Optional, Sequence
 
 import numpy as np
+import torch
 
 from openwam.contracts.config_schema import PreprocessorChainConfig
 from openwam.contracts.data_contract import PipelineContext
@@ -47,6 +48,21 @@ _PROJECT_COLS = [
     "gt_future_traj_ego",
     "valid_mask",
 ]
+
+#: Columns only SOME indices carry (lane-change state machine, e2e P7). Projected
+#: when present in the Lance schema; absent ones simply stay out of the chain dict
+#: and the lane-change processor degrades to its NORMAL default.
+_OPTIONAL_COLS = [
+    DatasetKey.FSM_ACTION,
+    DatasetKey.LANE_CHANGE_DIRECTION,
+]
+
+
+def _as_tensor(value):
+    """Chain value → contract tensor; ``None`` stays ``None`` (stage absent)."""
+    if value is None or isinstance(value, torch.Tensor):
+        return value
+    return torch.as_tensor(np.asarray(value))
 
 
 @lru_cache(maxsize=64)
@@ -94,7 +110,7 @@ class AutoDrivingDataset(BaseDataset):
         cam_frame_offsets   {"cam_front": [12], "cam_rear": [12]}   # struct<cam: list<int64>>;
                             ONLY the current keyframe index per camera — the observation/
                             history window is derived downstream by
-                            ``MultiCamVideoDecoder.history_offsets``. Lance has no Map
+                            ``VideoDecodeProcessor.history_offsets``. Lance has no Map
                             type, so it is a fixed-camera-set struct; readers do
                             ``dict(row)`` and also tolerate the map form.
         nav_instruction     "merge onto the highway"       # "" when absent
@@ -127,7 +143,9 @@ class AutoDrivingDataset(BaseDataset):
         self._name = name
         self._stats_path = str(stats_path)
         self._lance_dataset = lance.dataset(lance_uri)
-        self._table = self._lance_dataset.to_table(columns=_PROJECT_COLS)
+        schema_names = set(self._lance_dataset.schema.names)
+        optional_cols = [col for col in _OPTIONAL_COLS if col in schema_names]
+        self._table = self._lance_dataset.to_table(columns=_PROJECT_COLS + optional_cols)
 
         if scene_tags:
             wanted = set(scene_tags)
@@ -180,6 +198,9 @@ class AutoDrivingDataset(BaseDataset):
                 self._t_pred, self._d_action
             ),
             DatasetKey.RAW_TRAJECTORY_VALID_MASK: np.asarray(row["valid_mask"], dtype=np.int8),
+            # Optional columns: None when the index does not carry them.
+            DatasetKey.FSM_ACTION: row.get(DatasetKey.FSM_ACTION),
+            DatasetKey.LANE_CHANGE_DIRECTION: row.get(DatasetKey.LANE_CHANGE_DIRECTION),
         }
 
     @staticmethod
@@ -202,6 +223,10 @@ class AutoDrivingDataset(BaseDataset):
             ego_state_mask=data.get(DatasetKey.EGO_STATE_MASK),
             gt_trajectory_norm=data.get(DatasetKey.GT_TRAJECTORY_NORM),
             trajectory_mask=data.get(DatasetKey.TRAJECTORY_MASK),
+            # e2e control channels (P3): physical units, absent without the stage.
+            gt_future_alon=_as_tensor(data.get(DatasetKey.FUTURE_TRAJECTORY_ALON)),
+            gt_future_dyaw=_as_tensor(data.get(DatasetKey.FUTURE_TRAJECTORY_DYAW)),
+            ego_current_state=_as_tensor(data.get(DatasetKey.EGO_CURRENT_STATE)),
         )
 
     @property

@@ -1,4 +1,4 @@
-type: ebench
+type: EBenchDataset
 dataset_dir: /path/to/ebench_data
 
 # Raw-23: L xyz/rot6d/gripper, R xyz/rot6d/gripper, base dx/dy/dyaw (degrees).

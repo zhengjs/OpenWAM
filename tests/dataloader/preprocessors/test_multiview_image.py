@@ -23,7 +23,7 @@ def make_data(images):
 
 def build(kwargs):
     return PreProcessorPipeline.from_config(PreprocessorChainConfig(
-        chain=[ProcessorSpec(name="multiview_image", kwargs=kwargs)]))
+        chain=[ProcessorSpec(name="MultiViewImageProcessor", kwargs=kwargs)]))
 
 
 def test_wam_canvas_layout():
@@ -60,3 +60,61 @@ def test_unknown_mode_and_missing_canvas_args():
 def test_empty_raw_images_is_error():
     with pytest.raises(KeyError):
         build({"mode": "standard_tensor"}).process({DatasetKey.SOURCE_NAME: "d"})
+
+
+# ------------------------------------------- P2 any-of upstream + normalize ----
+
+
+def test_processed_images_win_over_raw_images():
+    """P2 geometry output (if the stage ran) takes precedence over the decode."""
+    processed = {cam: np.full((T, H, W, 3), 7, dtype=np.uint8) for cam in CAMS}
+    data = make_data(raw_images())
+    data[DatasetKey.PROCESSED_IMAGES] = processed
+
+    out = build({"mode": "standard_tensor"}).process(data)
+    tensor = out[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"]
+    assert torch.allclose(tensor, torch.full_like(tensor, 7 / 255.0))
+    assert DatasetKey.PROCESSED_IMAGES not in out and "raw_images" not in out  # both popped
+
+
+def test_either_upstream_alone_is_accepted():
+    processed = {cam: np.zeros((T, H, W, 3), dtype=np.uint8) for cam in CAMS}
+    only_processed = build({"mode": "standard_tensor"}).process(
+        {DatasetKey.SOURCE_NAME: "d", DatasetKey.PROCESSED_IMAGES: processed})
+    assert only_processed[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"].shape == (T, 3, H, W)
+    only_raw = build({"mode": "standard_tensor"}).process(make_data(raw_images()))
+    assert only_raw[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"].shape == (T, 3, H, W)
+
+
+def test_normalize_uses_e2e_0_255_units():
+    """With ``normalize`` the e2e convention applies: mean/std in 0-255 units,
+    so NO /255 — ``mean=0, std=255`` reproduces the legacy path exactly."""
+    images = raw_images()
+    legacy = build({"mode": "standard_tensor"}).process(make_data(images))
+    same = build({"mode": "standard_tensor",
+                  "normalize": {"mean": [0.0] * 3, "std": [255.0] * 3}}).process(make_data(images))
+    assert torch.allclose(legacy[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"],
+                          same[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"])
+
+    shifted = build({"mode": "standard_tensor",
+                     "normalize": {"mean": [127.5] * 3, "std": [127.5] * 3}}).process(make_data(images))
+    tensor = shifted[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"]
+    assert tensor.min() >= -1.0 - 1e-6 and tensor.max() <= 1.0 + 1e-6  # 0..255 -> -1..1
+    assert not torch.allclose(tensor, legacy[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"])
+
+
+def test_normalize_applies_to_every_layout():
+    norm = {"mean": [10.0, 20.0, 30.0], "std": [2.0, 4.0, 8.0]}
+    canvas = build({"mode": "wam_canvas", "camera_layout": CAMS, "canvas_size": [32, 40],
+                    "normalize": norm}).process(make_data(raw_images()))
+    assert float(canvas[DatasetKey.PIXEL_VALUES].abs().max()) > 1.0  # not a /255 range
+
+    packed = build({"mode": "qwen_vl_patch", "normalize": norm}).process(make_data(raw_images()))
+    assert float(packed[DatasetKey.PIXEL_VALUES].abs().max()) > 1.0
+
+
+def test_normalize_argument_validation():
+    with pytest.raises(ValueError, match="normalize requires"):
+        build({"mode": "standard_tensor", "normalize": {"mean": [0.0] * 3}})
+    with pytest.raises(ValueError, match="3-element"):
+        build({"mode": "standard_tensor", "normalize": {"mean": [0.0, 0.0], "std": [1.0, 1.0]}})

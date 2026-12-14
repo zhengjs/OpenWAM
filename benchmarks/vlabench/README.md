@@ -122,7 +122,7 @@ Check the checkpoint's `config.yaml` for `dataloader.normalize_mode` and
 `model.video_backbone.tokenizer.subdir` to see which of the two apply.
 
 Do not point this benchmark at a checkpoint trained for a different one: a
-RoboTwin checkpoint, for instance, declares `dataloader.type: robotwin` and
+RoboTwin checkpoint, for instance, declares `dataloader.type: MultiTaskRoboTwinDataset` and
 `attention_mask_mode: joint`, which is incompatible with this checkout's
 VLABench deployment contract.
 

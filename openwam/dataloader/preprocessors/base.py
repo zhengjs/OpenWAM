@@ -42,9 +42,20 @@ class BasePreprocessor:
     #: pipeline can validate the chain composition at construction.
     REQUIRED_KEYS: tuple = ()
 
+    #: Groups of ALTERNATIVE inputs: for every inner tuple at least ONE key must
+    #: be available when the processor runs (any-of). Used by stages that accept
+    #: two upstream shapes, e.g. ``multiview_image`` reads ``processed_images``
+    #: (P2 geometry) or falls back to ``raw_images``.
+    REQUIRED_ANY_KEYS: tuple = ()
+
     #: Dict keys this processor WRITES (advertised to downstream stages).
     PRODUCED_KEYS: tuple = ()
     # (constants for every key live in ``preprocessors/constant.py::DatasetKey``)
+
+    #: Build/run mode, stamped by the registry and by ``process``. Processors
+    #: that randomize (prompt segment shuffle / dropout, lane-change
+    #: augmentation) must only do so when this is True.
+    training: bool = True
 
     def process(self, data: dict) -> dict:
         raise NotImplementedError
@@ -75,6 +86,15 @@ class PreProcessorPipeline:
                     f"(chain: {names}); add/fix the producing stage or correct "
                     f"the declared REQUIRED_KEYS."
                 )
+            for group in getattr(proc, "REQUIRED_ANY_KEYS", ()):
+                if not any(key in known for key in group):
+                    names = [type(p).__name__ for p in self.preprocessors]
+                    raise ValueError(
+                        f"Preprocessor chain error: {type(proc).__name__} requires "
+                        f"at least one of key(s) {list(group)} that no upstream "
+                        f"stage produces (chain: {names}); add/fix the producing "
+                        f"stage or correct the declared REQUIRED_ANY_KEYS."
+                    )
             known.update(proc.PRODUCED_KEYS)
 
     @staticmethod
@@ -90,6 +110,9 @@ class PreProcessorPipeline:
             DatasetKey.RAW_IMAGES, DatasetKey.RAW_EGO_HISTORY,
             DatasetKey.FRAME_TIMESTAMPS_NS, DatasetKey.RAW_GT_TRAJECTORY,
             DatasetKey.RAW_TRAJECTORY_VALID_MASK,
+            # Optional index columns: absent rows seed ``None`` (the consuming
+            # stage degrades), so they count as available for chain validation.
+            DatasetKey.FSM_ACTION, DatasetKey.LANE_CHANGE_DIRECTION,
         )
 
     @classmethod
@@ -109,6 +132,7 @@ class PreProcessorPipeline:
         for proc in self.preprocessors:
             if proc.is_training_only and not training:
                 continue
+            proc.training = training
             data = proc.process(data)
         return data
 

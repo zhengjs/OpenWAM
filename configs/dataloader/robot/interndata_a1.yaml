@@ -1,4 +1,4 @@
-type: interndata_a1
+type: InternDataA1Dataset
 
 # Family root with native LeRobot v3 buckets and meta/stats_<embodiment>.json.
 # Raw arm poses use *_ee_to_robot_pose, independently of the gripper motion.

@@ -27,7 +27,7 @@ from openwam.dataloader.preprocessors.base import BasePreprocessor
 from openwam.dataloader.utils.poses import quat_wxyz_to_rot6d
 from openwam.dataloader.preprocessors.constant import DatasetKey
 
-__all__ = ["TopicTimeSynchronizer"]
+__all__ = ["TopicSyncProcessor"]
 
 _OVERFLOW_POLICIES = ("nearest", "zero_fill", "error")
 
@@ -61,7 +61,7 @@ def _interpolate_at(times_ns: np.ndarray, query_ns: np.ndarray, values: np.ndarr
     return out.astype(np.float32)
 
 
-class TopicTimeSynchronizer(BasePreprocessor):
+class TopicSyncProcessor(BasePreprocessor):
     is_training_only = True
 
     def __init__(

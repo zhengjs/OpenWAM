@@ -1,14 +1,33 @@
-# Shared driving preprocessor chain (spec_data_zh.md §5).
-# Order IS the contract: decode → sync → ego_state → image → prompt.
-# Training-only stages (multicam_decode, topic_sync) are dropped automatically
-# on the inference path.
+# Shared driving preprocessor chain (spec_data_zh.md §5), aligned with the
+# e2e_planner data pipeline: P1 read (decode/sync) → P2 image geometry + layout →
+# P6 vision grid → P3 runtime trajectory → P4 navigation text → P5 navigation
+# geometry → P7 lane change → P8 static elements → P9 prompt template →
+# P10 prompt text/back-fill → EgoStateProcessor normalization.
+#
+# Chain entries name the PROCESSOR CLASS (registry keys are class names).
+#
+# Order IS the contract:
+#   * ``TrajectoryProcessor`` writes back ``raw_gt_trajectory`` /
+#     ``raw_trajectory_valid_mask``, so it MUST run before ``EgoStateProcessor``
+#     (which pops them for normalization).
+#   * ``VisionGridProcessor`` runs after the layout stage and only reads tensor shapes.
+#   * ``PromptTemplateProcessor`` (P9) emits placeholders, ``PromptTextProcessor``
+#     (P10) fills them; ``LaneChangeProcessor`` (P7) must precede both because its
+#     ``mask_navigation`` drops the navigation text / image from the prompt.
+# Training-only stages (VideoDecodeProcessor, TopicSyncProcessor,
+# TrajectoryProcessor, NavigationTextProcessor) are dropped automatically on the
+# inference path.
+# This file IS the ``PreprocessorChainConfig`` block: its top-level ``chain`` key
+# is mounted by the dataset configs via ``defaults: - preprocessors/driving_default
+# @preprocessor_chain`` (see configs/dataloader/driving/lance_clip.yaml).
 chain:
-  - name: multicam_decode
+  # ── P1: read (unchanged) ────────────────────────────────────────────────────
+  - name: VideoDecodeProcessor
     kwargs:
       color_jitter: null            # e.g. {brightness: 0.2, contrast: 0.2, saturation: 0.2}
       lru_size: 4
 
-  - name: topic_sync
+  - name: TopicSyncProcessor
     kwargs:
       t_hist: 1                     # == dataset_statistics.json T_hist
       stride_us: 100000
@@ -16,19 +35,88 @@ chain:
       overflow: nearest
       rot6d_source: null            # e.g. yaw_quat (must match ingest --rot6d-source)
 
-  - name: ego_state
+  # ── P2: image geometry (undistort / crop / resize; no normalization) ────────
+  - name: ImagePreprocessProcessor
     kwargs:
-      stats_path: ${dataloader.stats_path}
+      undistort: false              # needs calib.<cam>.intrinsics (+ cv2)
+      crop: null                    # {cam: [x0, y0, x1, y1]}
+      per_cam_resolution: null      # {cam: [H, W]} bilinear resize target
 
-  - name: multiview_image
+  # ── P2: normalization + visual layout (unchanged layouts) ───────────────────
+  - name: MultiViewImageProcessor
     kwargs:
       mode: standard_tensor         # standard_tensor (model-agnostic default) | wam_canvas | qwen_vl_patch
       # standard_tensor: per_cam_resolution: {cam_front: [H, W], ...}
       # wam_canvas: camera_layout: [cam_front, cam_left, cam_rear], canvas_size: [384, 320]
       # qwen_vl_patch: patch_size: 16, merge_size: 2 (matches Qwen3-VL when worker-packed)
+      normalize: null               # e2e convention: {mean: [..0-255..], std: [..]}; null keeps /255
 
-  - name: vla_prompt
+  # ── P6: per-camera ViT grid / post-merge token count (chain-internal) ───────
+  - name: VisionGridProcessor
+    kwargs:
+      patch_size: 16
+      temporal_patch_size: 2
+      merge_size: 2
+
+  # ── P3: runtime trajectory (e2e multi-channel supervision) ──────────────────
+  - name: TrajectoryProcessor
+    kwargs:
+      stats_path: ${dataloader.stats_path}   # T_pred == ingest horizon
+      past_len: 1                   # past samples EXCLUDING the current frame
+      dt_pred_us: 100000            # must match ingest --dt-pred-us
+      timestamp_diff_threshold: 0.1 # nearest-neighbour gate (s); never interpolates
+      overflow: mask                # mask | zero_fill | nearest | error
+      accel_source: auto            # auto | column | diff
+      kappa_upsample_ratio: 10      # e2e internal 1/10 kappa storage convention
+      write_back_gt: true           # feed the runtime xy/yaw into EgoStateProcessor
+      fde_check: warn               # off | warn | drop (stage-6 consistency)
+
+  # ── P4: navigation text (+ constant empty navigation image) ─────────────────
+  - name: NavigationTextProcessor
+    kwargs:
+      use_navi_image: true
+      navi_image_size: [128, 256]
+      navi_image_dropout_ratio: 0.0
+      prefer_runtime_topic: true    # fold topics/navigation.parquet at the anchor
+
+  # ── P5: navigation geometry (degrades to constant empty shapes) ─────────────
+  - name: NavigationGeometryProcessor
+    kwargs:
+      num_points: 20
+      max_used_stubs: 3
+
+  # ── P7: lane change (no fsm_action column -> NORMAL / STRAIGHT) ─────────────
+  - name: LaneChangeProcessor
+    kwargs:
+      navigation_mask_rate: 0.0     # training-time ALC -> NLC flip probability
+
+  # ── P8: static elements (no OnlineLocalMap -> empty constant block) ─────────
+  - name: StaticElemProcessor
+    kwargs:
+      num_lane_lines: 4
+      num_lane_points: 20
+
+  # ── P9: prompt template (placeholders only) ────────────────────────────────
+  - name: PromptTemplateProcessor
+    kwargs:
+      enable_random_shuffle: true   # training-only segment shuffle
+      drop_rate: 0.0
+      suggestion_drop_rate: 1.0
+      use_v2_path: true
+      use_v2_stub: true
+      clean_v2_source: PUBLIC
+      use_current_acc: false
+      future_horizon_s: 6.0
+      prediction_interval_s: 0.1    # == TrajectoryProcessor dt_pred_us / 1e6
+
+  # ── P10: back-fill + tokenize (tokenizer=null -> raw WAM string) ────────────
+  - name: PromptTextProcessor
     kwargs:
       tokenizer: null               # HF tokenizer name/path
-      camera_tokens: null           # e.g. "<cam_front><cam_left><cam_rear>"
-      use_state2str: false
+      float_precision: 2
+      fill_trajectory: false        # keep <traj_start><traj_end> model-side markers
+
+  # ── normalization of the state / xy-yaw trajectory block ────────────────────
+  - name: EgoStateProcessor
+    kwargs:
+      stats_path: ${dataloader.stats_path}

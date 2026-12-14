@@ -127,8 +127,8 @@ OpenWAM/
 │   │   ├── registry.py                       # [existing, kept] Track B readers register here (§1.3 rule 1)
 │   │   └── preprocessors/                    # [NEW]
 │   │       ├── base.py                       # BasePreprocessor, PreProcessorPipeline, InferenceProcessorPipeline
-│   │       ├── video_decoder.py              # MultiCamVideoDecoder
-│   │       ├── time_sync.py                  # TopicTimeSynchronizer
+│   │       ├── video_decoder.py              # VideoDecodeProcessor
+│   │       ├── time_sync.py                  # TopicSyncProcessor
 │   │       ├── ego_processor.py              # EgoStateProcessor
 │   │       ├── image_processor.py            # MultiViewImageProcessor
 │   │       └── prompt_processor.py           # VLAPromptTokenizeProcessor
@@ -244,7 +244,7 @@ class PipelineContext:
 
     # REQUIRED for every Track B run. Per cam: {"extrinsics": [4,4]
     # cam->ego-rig, "intrinsics": [3,3]}. Read from calib.json (§5.2);
-    # consumed by TopicTimeSynchronizer (coordinate transforms).
+    # consumed by TopicSyncProcessor (coordinate transforms).
     calib: Optional[Dict[str, Dict[str, np.ndarray]]] = None
 
     # REQUIRED for every Track B run. Real per-cam exposure stamps; the sync
@@ -633,8 +633,8 @@ Track A (phase-gated, §10 P2); after parity the transforms package is deleted, 
 
 | Processor | training-only | Responsibility |
 |---|---|---|
-| `MultiCamVideoDecoder` | yes | Reads `cam_frame_offsets` frames from MP4s. decord/PyAV with per-worker singleton handles (10 workers × 11 cams must not explode handles/RSS — bounded LRU per worker). Color jitter (train-only, temporal-consistent) moves here from `transforms/video.py`. |
-| `TopicTimeSynchronizer` | yes | Interpolates CAN/ego topics at camera exposure timestamps → `raw_ego_history` / `raw_gt_trajectory` in the **ego-rig frame** (uses `calib`). Interpolation kind, tolerance gate, and out-of-gate policy (drop vs invalid-mask) are config fields; **defaults are an open item (§13 O1)**. Rotation utilities reuse `dataloader/utils/poses.py` / `rotation.py` (6D/quaternion). |
+| `VideoDecodeProcessor` | yes | Reads `cam_frame_offsets` frames from MP4s. decord/PyAV with per-worker singleton handles (10 workers × 11 cams must not explode handles/RSS — bounded LRU per worker). Color jitter (train-only, temporal-consistent) moves here from `transforms/video.py`. |
+| `TopicSyncProcessor` | yes | Interpolates CAN/ego topics at camera exposure timestamps → `raw_ego_history` / `raw_gt_trajectory` in the **ego-rig frame** (uses `calib`). Interpolation kind, tolerance gate, and out-of-gate policy (drop vs invalid-mask) are config fields; **defaults are an open item (§13 O1)**. Rotation utilities reuse `dataloader/utils/poses.py` / `rotation.py` (6D/quaternion). |
 | `EgoStateProcessor` | no | Normalizes history/trajectory with `dataset_statistics.json`, optional Fourier embedding → `ego_state_tensor`, `gt_trajectory_norm`, `trajectory_mask`. Provides `denormalize_trajectory`. Also offers the π0.5-style **state-as-text** rendering (`state2str` from `vla/base_vla.py`) consumed by the prompt processor. |
 | `MultiViewImageProcessor` | no | Config: `per_cam_resolution: {cam: [H, W]}` (driving tiers: front > side > rear) + `mode`. Three modes: `wam_canvas` (views composited into one canvas, slot size follows the cam tier — Track A uses the existing L-shape, driving generalizes it to 7 slots), `standard_tensor` (per-cam tensors `{cam: [T_obs, C, H_cam, W_cam]}` at their tier resolutions — **no upscaling**; merging into one token stream happens model-side, §6.2), `qwen_vl_patch` (per-cam resize to its tier, Qwen dynamic-resolution patchify + `image_grid_thw` — token-level merge is native here). Resize/normalize params are checkpoint-frozen (§4.2). |
 | `VLAPromptTokenizeProcessor` | no | Renders template (nav instruction, camera tokens, optional state-as-text), tokenizes → `input_ids`/`attention_mask`, builds `vlm_labels` with `-100` masking when `cot_text` present (co-training, §6.5). |

@@ -1,4 +1,4 @@
-type: robocoin
+type: MultiRobotCOINDataset
 
 # Family root with native LeRobot v3 buckets and meta/stats_<robot_type>.json.
 # Scalar grippers use aperture 0=closed, 1=open; dexterous hands retain joint angles.

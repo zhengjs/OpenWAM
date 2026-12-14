@@ -4,7 +4,7 @@
 #   https://huggingface.co/datasets/VLABench/vlabench_primitive_ft_lerobot_video
 # (NOT vlabench_primitive_ft_dataset — that redirects to the pre-conversion
 #  tarballs, which this reader cannot consume.)
-type: vlabench
+type: VLABenchDataset
 
 # state = actions = [x,y,z,roll,pitch,yaw,gripper], absolute EE pose in the
 # ROBOT BASE frame, turned into raw EEF10 [xyz3, rot6d6, grip1] by the reader.

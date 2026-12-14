@@ -6,7 +6,7 @@
 # end-to-end on both CPU and GPU.
 # Launch via:
 #   python scripts/tools/smoke_test.py --experiment vla_driving_smoke --direct
-type: dummy_clip
+type: DummyDrivingDataset
 
 dataset_dir: outputs/dummy_driving_storage   # auto-generated when missing
 dataset_name: dummy_driving_v0               # -> lance_indices/dummy_driving_v0.lance
@@ -18,7 +18,7 @@ anchor_start_us: 3000000
 anchor_stride_us: 7000000
 t_pred: 60                    # 6s @ 10 Hz future trajectory -> gt width 180
 dt_pred_us: 100000
-rot6d_source: yaw_quat        # must match topic_sync.rot6d_source (D_state = 8)
+rot6d_source: yaw_quat        # must match TopicSyncProcessor.rot6d_source (D_state = 8)
 stats_mode: q99
 force: false                  # true -> rebuild the clip + index
 
@@ -27,22 +27,24 @@ scene_tags: null
 
 preprocessor_chain:
   chain:
-    - name: multicam_decode
+    - name: VideoDecodeProcessor
       kwargs:
         color_jitter: null
         lru_size: 4
         history_offsets: [-3, -6, -9]   # current frame + 3 history -> T=4 (changeable)
-    - name: topic_sync
+    - name: TopicSyncProcessor
       kwargs:
         t_hist: 3
         stride_us: 50000
         tolerance_us: null
         overflow: nearest
         rot6d_source: yaw_quat        # quat -> rot6d: D_state = 2 + 6 = 8
-    - name: ego_state
+    # P2 geometry: no-op here (the layout stage keeps the tier downscale below);
+    # undistort/crop stay available without touching the decode stage.
+    - name: ImagePreprocessProcessor
       kwargs:
-        stats_path: ${dataloader.stats_path}
-    - name: multiview_image
+        undistort: false
+    - name: MultiViewImageProcessor
       kwargs:
         mode: standard_tensor         # per-camera heterogeneous tensors (worker model-agnostic)
         # Model-input targets (multiples of patch_size * merge_size = 32), downscaled
@@ -56,8 +58,49 @@ preprocessor_chain:
           cam_rear_left: [32, 64]
           cam_rear_right: [32, 64]
           cam_rear: [32, 64]
-    - name: vla_prompt
+    - name: VisionGridProcessor      # P6: per-camera grid / post-merge token count
       kwargs:
-        tokenizer: null               # raw-string prompt; VLM processor handles tokenization
-        camera_tokens: "<cam_front><cam_front_tele><cam_front_left><cam_front_right><cam_rear_left><cam_rear_right><cam_rear>"
-        use_state2str: false
+        patch_size: 16
+        temporal_patch_size: 2
+        merge_size: 2
+    - name: TrajectoryProcessor       # P3: runtime e2e channels (T_pred from stats)
+      kwargs:
+        stats_path: ${dataloader.stats_path}
+        past_len: 1
+        dt_pred_us: 100000            # == ingest dt_pred_us
+        timestamp_diff_threshold: 0.1
+        overflow: mask
+        write_back_gt: true
+        # The synthetic clip ramps ego_motion speed 0->10 m/s while localization
+        # cruises at a constant 8 m/s, so the (a_lon, dyaw) rollout cannot match
+        # the GT xy here — keep the stage-6 gate off on the dummy.
+        fde_check: "off"            # quoted: unquoted YAML `off` parses as a boolean
+    - name: NavigationTextProcessor  # P4: folds topics/navigation.parquet at the anchor
+      kwargs:
+        use_navi_image: true
+        navi_image_size: [128, 256]
+    - name: NavigationGeometryProcessor  # P5: no V2 msg -> constant empty shapes
+      kwargs:
+        num_points: 20
+        max_used_stubs: 3
+    - name: LaneChangeProcessor      # P7: no fsm_action column -> NORMAL/STRAIGHT
+      kwargs:
+        navigation_mask_rate: 0.0
+    - name: StaticElemProcessor      # P8: no OnlineLocalMap -> empty lane-line block
+      kwargs:
+        num_lane_lines: 4
+        num_lane_points: 20
+    - name: PromptTemplateProcessor  # P9: placeholder skeleton
+      kwargs:
+        enable_random_shuffle: true
+        drop_rate: 0.0
+        suggestion_drop_rate: 1.0
+        frame_interval_s: 0.3         # history_offsets -3/-6/-9 @ 10 Hz
+        future_horizon_s: 6.0
+        prediction_interval_s: 0.1    # == TrajectoryProcessor dt_pred_us / 1e6
+    - name: PromptTextProcessor      # P10: tokenizer=null -> raw-string prompt; VLM processor tokenizes
+      kwargs:
+        tokenizer: null
+    - name: EgoStateProcessor         # after TrajectoryProcessor (pops the runtime raw gt)
+      kwargs:
+        stats_path: ${dataloader.stats_path}

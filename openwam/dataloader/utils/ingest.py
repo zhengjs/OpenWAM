@@ -8,7 +8,7 @@ share ONE code path. Per clip and per anchor timestamp it:
 1. matches each camera's nearest MP4 frame to the anchor. The Lance index
    stores ONLY the current keyframe index per camera (``cam_frame_offsets[cam]
    = [current_idx]``); the observation/history window is derived downstream by
-   ``MultiCamVideoDecoder.history_offsets`` (a preprocessor config), not baked
+   ``VideoDecodeProcessor.history_offsets`` (a preprocessor config), not baked
    into the index;
 2. projects ``topics/localization.parquet`` world poses into the ego rig over
    the future horizon → ``gt_future_traj_ego`` ``[T_pred, D_action]`` (x, y,

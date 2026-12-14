@@ -307,7 +307,7 @@ def test_trainer_iter_mixture_and_resume_with_weight_annealing(tmp_path, tiny_qw
 
     iter_ds = IterMixtureDataset(datasets=[ds_a, ds_b], names=["src_a", "src_b"])
     cfg.dataloader = {
-        "type": "iter_mixture",
+        "type": "IterMixtureDataset",
         "weight_anneal_schedule": "linear",
         "datasets": {
             "src_a": {"weight_start": 0.9, "weight_end": 0.1},

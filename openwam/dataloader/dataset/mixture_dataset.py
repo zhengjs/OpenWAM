@@ -380,7 +380,7 @@ class MixtureDataset(BaseDataset):
               - robocoin@datasets.robocoin
               - oxe_droid@datasets.oxe_droid
               - _self_
-            type: mixture
+            type: MixtureDataset
             weight_strategy: manual
             datasets:
               robocoin: {enabled: true, weight: 1.0}
@@ -394,7 +394,7 @@ class MixtureDataset(BaseDataset):
         .. code-block:: yaml
 
             datasets:
-              - type: robotwin
+              - type: MultiTaskRoboTwinDataset
                 enabled: true
                 weight: 1.0
                 dataset_dir: /path/to/data

@@ -1,4 +1,4 @@
-type: agibotworld
+type: MultiAgiBotWorldDataset
 
 # Family root with native LeRobot v3 buckets and meta/stats_g2a.json.
 # The reader retains separate action/state statistics and native hand/mobile masks.

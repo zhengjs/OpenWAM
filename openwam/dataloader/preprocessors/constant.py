@@ -29,14 +29,64 @@ class DatasetKey:
     CALIB = "calib"                        # {cam: intrinsics/extrinsics}
     VIDEO_MASK = "video_mask"              # [T_obs] frame validity
 
+    # ── Dataset-seeded: optional Lance columns (present only on some indices) ──
+    FSM_ACTION = "fsm_action"                    # lane-change state machine (P7)
+    LANE_CHANGE_DIRECTION = "lane_change_direction"  # STRAIGHT / LEFT / RIGHT (P7)
+
     # ── Dataset-seeded or processor-produced: raw decoded slots ──────────────
     RAW_IMAGES = "raw_images"                    # {cam: [T,H,W,3] uint8} (multicam_decode)
+    PROCESSED_IMAGES = "processed_images"        # {cam: [T,H,W,3] uint8} (image_preprocess)
     RAW_EGO_HISTORY = "raw_ego_history"          # [T_hist, D_state] (topic_sync)
     FRAME_TIMESTAMPS_NS = "frame_timestamps_ns"  # [T_obs] PTS stamps (multicam_decode)
     RAW_GT_TRAJECTORY = "raw_gt_trajectory"            # [T_pred, D_action]
     RAW_TRAJECTORY_VALID_MASK = "raw_trajectory_valid_mask"  # [T_pred]
 
+    # ── Processor-produced: vision grid metadata (chain-internal, P6) ────────
+    # Deliberately NOT ``image_grid_thw``: that contract key is mutually exclusive
+    # with ``pixel_values_by_cam`` in collate, while these stay chain-internal.
+    IMAGE_GRID_THW_BY_CAM = "image_grid_thw_by_cam"    # {cam: [3] (t, h, w)}
+    IMAGE_TOKEN_LEN_BY_CAM = "image_token_len_by_cam"  # {cam: int}
+
+    # ── Processor-produced: e2e-aligned trajectory channels (P3) ─────────────
+    TRAJECTORY_DT_S = "trajectory_dt_s"                # nominal grid step (seconds)
+    FUTURE_TRAJECTORY = "future_trajectory"            # [T_pred, 2] ego xy
+    FUTURE_TRAJECTORY_YAW = "future_trajectory_yaw"    # [T_pred, 1]
+    FUTURE_TRAJECTORY_VXVY = "future_trajectory_vxvy"  # [T_pred, 2] (v*cos, v*sin)
+    FUTURE_TRAJECTORY_VLON = "future_trajectory_vlon"  # [T_pred, 1] speed magnitude
+    FUTURE_TRAJECTORY_ALON = "future_trajectory_alon"  # [T_pred, 1] longitudinal accel
+    FUTURE_TRAJECTORY_DYAW = "future_trajectory_dyaw"  # [T_pred, 1] raw yaw rate
+    FUTURE_TRAJECTORY_KAPPA = "future_trajectory_kappa"  # [T_pred, 1]
+    FUTURE_TRAJECTORY_AXAY = "future_trajectory_axay"  # [T_pred, 2]
+    PAST_TRAJECTORY = "past_trajectory"                # [past_len + 1, 2] ego xy
+    LOCAL_TRAJECTORY = "local_trajectory"              # [1, 2] current-frame xy
+    LOCAL_TRAJECTORY_YAW = "local_trajectory_yaw"      # [1, 1]
+    LOCAL_TRAJECTORY_WJD = "local_trajectory_wjd"      # [1, 1] current speed
+    LOCAL_TRAJECTORY_ALON = "local_trajectory_alon"    # [1, 1]
+    LOCAL_TRAJECTORY_DYAW = "local_trajectory_dyaw"    # [1, 1]
+    EGO_CURRENT_STATE = "ego_current_state"            # [6] (x, y, yaw, v, a, dyaw)
+    SMOOTHED_EGO_FUTURE = "smoothed_ego_future"        # [T_pred + 1, 18] e2e schema
+
+    # ── Processor-produced: navigation text / geometry (P4 / P5) ─────────────
+    NAV_TEXT_STR = "nav_text_str"                      # English instruction text
+    NAVI_IMAGE = "navi_image"                          # [1, H, W, 3] uint8 placeholder
+    NAVI_IMG_STR = "navi_img_str"                      # prompt snippet for the image
+    V2_NAVIGATION = "v2_navigation"                    # [num_points, 2] ego xy
+    V2_NAVIGATION_MASK = "v2_navigation_mask"          # [num_points] True = invalid
+    V2_STUBS = "v2_stubs"                              # [max_stubs, 5]
+    V2_STUBS_MASK = "v2_stubs_mask"                    # [max_stubs] True = padding
+    SPEED_LIMIT = "speed_limit"                        # float (m/s)
+    SPEED_LIMIT_MASK = "speed_limit_mask"              # bool, True = invalid
+    SPEED_LIMIT_STR = "speed_limit_str"                # prompt sentence ("" = none)
+
+    # ── Processor-produced: lane change / static elements (P7 / P8) ──────────
+    LANE_CHANGE_STR = "lane_change_str"
+    LANE_CHANGE_TYPE = "lane_change_type"              # "ALC" | "NLC" | ""
+    LANE_CHANGE_REMAINING_SECONDS = "lane_change_remaining_seconds"
+    MASK_NAVIGATION = "mask_navigation"                # [1] bool, slot 0 = ALC mask
+    STATIC_ELEM = "static_elem"                        # {lane_lines, lane_lines_mask}
+
     # ── Processor-produced: processed tensors (→ PipelineContext) ────────────
+    PROMPT_TEMPLATE = "prompt_template"                # placeholder template (P9)
     PIXEL_VALUES = "pixel_values"                # wam_canvas / qwen_vl_patch
     PIXEL_VALUES_BY_CAM = "pixel_values_by_cam"  # standard_tensor {cam: tensor}
     IMAGE_GRID_THW = "image_grid_thw"            # qwen_vl_patch [N, 3]

@@ -21,6 +21,9 @@ Rules (normative):
 - ``trajectory_mask`` rank reconciliation: all-1D -> ``[B, T]``; all-2D ->
   ``[B, T, D]``; mixed ranks -> hard error.
 - ``ego_state_tensor`` promotes ``[D]`` to ``[1, D]`` before stacking.
+- e2e control channels (``gt_future_alon`` / ``gt_future_dyaw`` / ``ego_current_state``)
+  are all-or-none: ``[B, T_pred, 1]`` / ``[B, 6]``, or ``None`` when the
+  trajectory processor did not run.
 - ``sample_weights`` is always emitted (``[B]`` float32, default 1.0).
 """
 
@@ -168,6 +171,9 @@ def _collate_state_action(ctxs: List[PipelineContext]) -> dict:
         "ego_state_mask": None,
         "gt_trajectory_norm": None,
         "trajectory_mask": None,
+        "gt_future_alon": None,
+        "gt_future_dyaw": None,
+        "ego_current_state": None,
     }
     if _all_or_none("ego_state_tensor", egos):
         promoted = [e if e.dim() == 2 else e.unsqueeze(0) for e in egos]  # [D] -> [1, D]
@@ -190,6 +196,19 @@ def _collate_state_action(ctxs: List[PipelineContext]) -> dict:
         if len(ranks) != 1:
             raise ValueError(f"collate: trajectory_mask ranks differ across batch: {sorted(ranks)}")
         kwargs["trajectory_mask"] = _stack_equal_shapes(list(masks), "trajectory_mask")  # [B, T] | [B, T, D]
+
+    # e2e control channels: physical units, all-or-none (absent chain -> None).
+    alons = [c.gt_future_alon for c in ctxs]
+    if _all_or_none("gt_future_alon", alons):
+        kwargs["gt_future_alon"] = _stack_equal_shapes(list(alons), "gt_future_alon")  # [B, T_pred, 1]
+
+    dyaws = [c.gt_future_dyaw for c in ctxs]
+    if _all_or_none("gt_future_dyaw", dyaws):
+        kwargs["gt_future_dyaw"] = _stack_equal_shapes(list(dyaws), "gt_future_dyaw")  # [B, T_pred, 1]
+
+    states = [c.ego_current_state for c in ctxs]
+    if _all_or_none("ego_current_state", states):
+        kwargs["ego_current_state"] = _stack_equal_shapes(list(states), "ego_current_state")  # [B, 6]
     return kwargs
 
 

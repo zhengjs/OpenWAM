@@ -5,7 +5,7 @@ defaults:
   - preprocessors/driving_default@preprocessor_chain
   - _self_
 
-type: lance_clip
+type: AutoDrivingDataset
 
 dataset_dir: /mnt/data/driving       # storage root containing raw_clips/ + lance_indices/
 dataset_name: driving_v1             # -> lance_indices/driving_v1.lance

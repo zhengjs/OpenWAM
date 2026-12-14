@@ -1,4 +1,4 @@
-type: robodojo
+type: MultiTaskRoboDojoDataset
 
 # Formal layout only:
 #   <dataset_dir>/<task>/<embodiment>/data/episode_*.hdf5

@@ -1,4 +1,4 @@
-type: libero
+type: LiberoDataset
 
 # Canonical LIBERO dataset. The reader accepts only the native-action
 # conversion metadata (meta/conversion.json).

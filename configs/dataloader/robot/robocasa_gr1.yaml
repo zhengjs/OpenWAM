@@ -1,4 +1,4 @@
-type: robocasa_gr1
+type: MultiRoboCasaGR1Dataset
 
 # Input must already contain simulator-backed EEF33 columns (the public NVIDIA
 # joint44 files do not; use the converted EEF33 LeRobot v3 release). Prompts

@@ -118,8 +118,8 @@ OpenWAM/
 │   │   ├── registry.py                       # [已有,保留] Track B 读取器在此注册(§1.3 规则 1)
 │   │   └── preprocessors/                    # [新增]
 │   │       ├── base.py                       # BasePreprocessor、PreProcessorPipeline、InferenceProcessorPipeline
-│   │       ├── video_decoder.py              # MultiCamVideoDecoder
-│   │       ├── time_sync.py                  # TopicTimeSynchronizer
+│   │       ├── video_decoder.py              # VideoDecodeProcessor
+│   │       ├── time_sync.py                  # TopicSyncProcessor
 │   │       ├── ego_processor.py              # EgoStateProcessor
 │   │       ├── image_processor.py            # MultiViewImageProcessor
 │   │       └── prompt_processor.py           # VLAPromptTokenizeProcessor
@@ -232,7 +232,7 @@ class PipelineContext:
 
     # 每个 Track B 运行必需。每相机:{"extrinsics": [4,4]
     # 相机->ego-rig,"intrinsics": [3,3]}。从 calib.json 读取(§5.2);
-    # 由 TopicTimeSynchronizer 消费(坐标变换)。
+    # 由 TopicSyncProcessor 消费(坐标变换)。
     calib: Optional[Dict[str, Dict[str, np.ndarray]]] = None
 
     # 每个 Track B 运行必需。真实的每相机曝光时间戳;同步
@@ -617,8 +617,8 @@ class SystemOutput:
 
 | 处理器 | 仅训练 | 职责 |
 |---|---|---|
-| `MultiCamVideoDecoder` | 是 | 从 MP4 读取 `cam_frame_offsets` 帧。decord/PyAV,每 worker 单例句柄(10 workers × 11 相机不得炸句柄/RSS — 每 worker 有界 LRU)。颜色抖动(仅训练、时间一致)从 `transforms/video.py` 移到这里。 |
-| `TopicTimeSynchronizer` | 是 | 在相机曝光时间戳处插值 CAN/ego topics → ego-rig 坐标系的 `raw_ego_history` / `raw_gt_trajectory`(使用 `calib`)。插值类型、容差闸口、超闸策略(丢弃 vs 无效掩码)是配置字段;**默认值是未决项(§12 O1)**。旋转工具复用 `dataloader/utils/poses.py` / `rotation.py`(6D/四元数)。 |
+| `VideoDecodeProcessor` | 是 | 从 MP4 读取 `cam_frame_offsets` 帧。decord/PyAV,每 worker 单例句柄(10 workers × 11 相机不得炸句柄/RSS — 每 worker 有界 LRU)。颜色抖动(仅训练、时间一致)从 `transforms/video.py` 移到这里。 |
+| `TopicSyncProcessor` | 是 | 在相机曝光时间戳处插值 CAN/ego topics → ego-rig 坐标系的 `raw_ego_history` / `raw_gt_trajectory`(使用 `calib`)。插值类型、容差闸口、超闸策略(丢弃 vs 无效掩码)是配置字段;**默认值是未决项(§12 O1)**。旋转工具复用 `dataloader/utils/poses.py` / `rotation.py`(6D/四元数)。 |
 | `EgoStateProcessor` | 否 | 用 `dataset_statistics.json` 归一化历史/轨迹,可选 Fourier 嵌入 → `ego_state_tensor`、`gt_trajectory_norm`、`trajectory_mask`。提供 `denormalize_trajectory`。还提供 π0.5 风格的**状态即文本**渲染(来自 `vla/base_vla.py` 的 `state2str`),由 prompt 处理器消费。 |
 | `MultiViewImageProcessor` | 否 | 配置:`per_cam_resolution: {cam: [H, W]}`(驾驶层级:front > side > rear)+ `mode`。三种模式:`standard_tensor`(驾驶默认主路径,每相机通用张量 `{cam: [T_obs, C, H_cam, W_cam]}` 保持各自层级分辨率 — **不上采样**、不耦合特定 VLM 的 patch/mean/std;VLM 打包与多流合并均发生在模型侧,§6.2/§6.3)、`wam_canvas`(视图合成到一个画布,槽位尺寸跟随相机层级 — Track A 用现有 L 形,驾驶泛化为 7 槽)、`qwen_vl_patch`(可选特化模式:每相机按 Qwen `patch_size`/`temporal_patch_size`/`merge_size` 动态分块 + `image_grid_thw`,用于批内变相机集合等场景)。缩放/归一化参数 checkpoint 冻结(§4.2)。 |
 | `VLAPromptTokenizeProcessor` | 否 | 渲染模板(导航指令、相机 token、可选状态即文本)。默认 `tokenizer=null` 产出模型无关的 `prompt`(由模型侧按实际视觉 grid 动态展开占位符并批量分词);当开启 CoT/FAST 协同训练需要 `-100` 掩码 `vlm_labels` 时可选启用分词(tokenizer 与视觉 grid 参数由模型配置注入,不硬编码在数据集 yaml)。 |

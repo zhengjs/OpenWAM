@@ -119,6 +119,53 @@ def test_sample_weights_default_ones():
     assert batch.sample_weights.dtype == torch.float32
 
 
+# ------------------------------------------------- e2e control channels (P3) ----
+
+
+def test_control_channels_stack_and_default_to_none():
+    t_pred = 6
+    batch = collate_pipeline_contexts([
+        ctx(gt_future_alon=torch.full((t_pred, 1), 1.0),
+            gt_future_dyaw=torch.full((t_pred, 1), 0.2),
+            ego_current_state=torch.arange(6, dtype=torch.float32)),
+        ctx(gt_future_alon=torch.full((t_pred, 1), 2.0),
+            gt_future_dyaw=torch.full((t_pred, 1), 0.4),
+            ego_current_state=torch.arange(6, dtype=torch.float32) * 2),
+    ])
+    assert batch.gt_future_alon.shape == (2, t_pred, 1)
+    assert batch.gt_future_dyaw.shape == (2, t_pred, 1)
+    assert batch.ego_current_state.shape == (2, 6)
+    assert batch.gt_future_alon[1].unique().tolist() == [2.0]  # stacked in sample order
+
+    empty = collate_pipeline_contexts([ctx(), ctx()])
+    assert empty.gt_future_alon is None
+    assert empty.gt_future_dyaw is None
+    assert empty.ego_current_state is None
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("gt_future_alon", torch.zeros(4, 1)),
+        ("gt_future_dyaw", torch.zeros(4, 1)),
+        ("ego_current_state", torch.zeros(6)),
+    ],
+)
+def test_control_channels_are_all_or_none(field, value):
+    """A chain without the trajectory processor leaves them None; a MIXED batch
+    is a hard error (same rule as every other optional field)."""
+    with pytest.raises(ValueError, match="present on some samples and missing"):
+        collate_pipeline_contexts([ctx(**{field: value}), ctx()])
+
+
+def test_control_channels_reject_ragged_shapes():
+    with pytest.raises(ValueError):
+        collate_pipeline_contexts([
+            ctx(gt_future_alon=torch.zeros(4, 1)),
+            ctx(gt_future_alon=torch.zeros(6, 1)),
+        ])
+
+
 def test_output_is_frozen_model_input_batch():
     batch = collate_pipeline_contexts([ctx()])
     assert isinstance(batch, ModelInputBatch)
@@ -146,5 +193,5 @@ def test_validate_config_block_rejects_wrong_type():
 
 
 def test_processor_spec_defaults():
-    spec = ProcessorSpec(name="ego_state")
+    spec = ProcessorSpec(name="EgoStateProcessor")
     assert spec.kwargs == {}

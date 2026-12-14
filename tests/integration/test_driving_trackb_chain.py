@@ -43,12 +43,12 @@ def make_data(storage):
 
 def build_chain(storage):
     chain = PreprocessorChainConfig(chain=[
-        ProcessorSpec(name="multicam_decode"),
-        ProcessorSpec(name="topic_sync", kwargs={"t_hist": 3, "stride_us": 50_000,
+        ProcessorSpec(name="VideoDecodeProcessor"),
+        ProcessorSpec(name="TopicSyncProcessor", kwargs={"t_hist": 3, "stride_us": 50_000,
                                                  "rot6d_source": "yaw_quat"}),
-        ProcessorSpec(name="ego_state", kwargs={"stats_path": make_stats(storage),
+        ProcessorSpec(name="EgoStateProcessor", kwargs={"stats_path": make_stats(storage),
                                                 "state_dim_names": ["speed", "yaw_rate"]}),
-        ProcessorSpec(name="multiview_image", kwargs={"mode": "standard_tensor"}),
+        ProcessorSpec(name="MultiViewImageProcessor", kwargs={"mode": "standard_tensor"}),
     ])
     return PreProcessorPipeline.from_config(chain)
 
@@ -79,7 +79,7 @@ def test_topic_sync_interpolates_speed_at_anchor(storage):
 
 def test_tolerance_gate_error_policy(storage):
     chain = PreprocessorChainConfig(chain=[
-        ProcessorSpec(name="topic_sync", kwargs={
+        ProcessorSpec(name="TopicSyncProcessor", kwargs={
             "t_hist": 1, "tolerance_us": 1, "overflow": "error",
             "rot6d_source": "yaw_quat"}),
     ])

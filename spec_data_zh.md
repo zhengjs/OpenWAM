@@ -52,7 +52,7 @@
   有效 ⇒ None。
 
 - **`frame_timestamps_ns` 由解码器填充。** §5.2 的 Lance 索引未列该列,而 §3.1 块 3 要求
-  它存在于每个 Track B 运行。裁定:该字段是**解码期**产物 —— `MultiCamVideoDecoder`
+  它存在于每个 Track B 运行。裁定:该字段是**解码期**产物 —— `VideoDecodeProcessor`
   从 MP4 的 PTS 提取每相机曝光时刻填充;不进 Lance、不在 ingest 预计算。
 
 其余字段、块分类、`Track A 映射(规范性)` 与 `ModelInputBatch` 三布局语义
@@ -240,7 +240,7 @@ calib.json
   - `raw_trajectory_valid_mask` ← `valid_mask`(`[T_pred]`),
   - `calib`(从 `calib.json` 读,进程缓存)。
   `frame_timestamps_ns`/`raw_images`/`raw_ego_history` 留给预处理器链。
-- `clip_reader.py::ClipReader`(被 `MultiCamVideoDecoder`/`TopicTimeSynchronizer` 复用):
+- `clip_reader.py::ClipReader`(被 `VideoDecodeProcessor`/`TopicSyncProcessor` 复用):
   给定 `clip_uri`,按需读 `cams/*.mp4` 帧 + `topics/ego_motion.parquet` + `calib.json`,
   每 worker 单例句柄 + 有界 LRU(§5.3 逐句)。
 - 统计:`tools/ingest_lance.py` 离线算或首次加载 rank-0 算,写 `dataset_statistics.json`(§2)。
@@ -256,8 +256,8 @@ calib.json
 
 | 处理器 | 仅训练 | 输入 → 输出 |
 |---|---|---|
-| `MultiCamVideoDecoder` | 是 | `clip_uri`+`cam_frame_offsets` → `raw_images: {cam:[T_obs,H,W,3]uint8}` + `frame_timestamps_ns`(MP4 PTS)。decord/PyAV,每 worker 单例句柄 + 有界 LRU;颜色抖动(仅训练、时间一致)从 `transforms/video.py` 移入。 |
-| `TopicTimeSynchronizer` | 是 | `clip_uri`+`anchor_timestamp_us`+`frame_timestamps_ns`+`calib` → `raw_ego_history: [T_hist,D_state]`(在锚点插值 `ego_motion.parquet`,经 `calib` 变换到 ego-rig 系)。插值类型/容差阈值/超限策略是配置字段(§12 O1 默认值未决)。旋转工具复用 `utils/poses.py`(6D/四元数)。**注:`raw_gt_trajectory` 不在此时产生 —— 它已在 Lance 预计算(§4.4),本处理器只做历史插值(见 §7)。** |
+| `VideoDecodeProcessor` | 是 | `clip_uri`+`cam_frame_offsets` → `raw_images: {cam:[T_obs,H,W,3]uint8}` + `frame_timestamps_ns`(MP4 PTS)。decord/PyAV,每 worker 单例句柄 + 有界 LRU;颜色抖动(仅训练、时间一致)从 `transforms/video.py` 移入。 |
+| `TopicSyncProcessor` | 是 | `clip_uri`+`anchor_timestamp_us`+`frame_timestamps_ns`+`calib` → `raw_ego_history: [T_hist,D_state]`(在锚点插值 `ego_motion.parquet`,经 `calib` 变换到 ego-rig 系)。插值类型/容差阈值/超限策略是配置字段(§12 O1 默认值未决)。旋转工具复用 `utils/poses.py`(6D/四元数)。**注:`raw_gt_trajectory` 不在此时产生 —— 它已在 Lance 预计算(§4.4),本处理器只做历史插值(见 §7)。** |
 | `EgoStateProcessor` | 否 | `raw_ego_history`+`raw_gt_trajectory`+`raw_trajectory_valid_mask` → `ego_state_tensor`/`gt_trajectory_norm`/`trajectory_mask`。用 `dataset_statistics.json` 归一化,可选 Fourier 嵌入;提供 `denormalize_trajectory` + π0.5 风格 `state2str`(供 prompt 处理器)。 |
 | `MultiViewImageProcessor` | 否 | `raw_images` → 三布局之一(配置 `per_cam_resolution: {cam:[H,W]}` + `mode`):`standard_tensor`(**驾驶默认主路径**,`{cam:[T_obs,C,H,W]}` 不上采样、不耦合具体 VLM 的 patch/mean/std,供 WAM 与 VLA 共享,模型侧 GPU 张量适配器各自完成分块/归一化/token 合并)、`wam_canvas`(视差合成到单画布,字段随层级)、`qwen_vl_patch`(可选特化模式:动态分辨率分块 + `image_grid_thw`)。缩放/归一化参数 checkpoint 冻结。 |
 | `VLAPromptTokenizeProcessor` | 否 | `nav_instruction`+相机 token+可选 `state2str`+`cot_text` → 默认 `tokenizer=null` 输出模型无关 `prompt`(由模型侧按视觉 grid 展开占位符并批分词);开启 CoT/FAST 协同训练时可选分词产出 `input_ids`/`attention_mask`/`vlm_labels`(`cot_text` 存在时 prompt token 置 -100,tokenizer 由模型配置注入)。 |
@@ -308,7 +308,7 @@ calib.json
   §6.2):epoch-based 下改采样比例受 worker fork 约束,只能在 epoch 粒度生效。
 
   ```yaml
-  type: mixture
+  type: MixtureDataset
   weight_strategy: annealed
   weight_anneal_schedule: cosine        # linear(默认) | cosine
   datasets:
@@ -436,11 +436,11 @@ optimizer/scheduler/RNG 恢复属 `spec_zh.md` §7(不在本文档);此处约定
   原始数据、由预处理器链**重新**解码/归一化(重新实现并保持一致),则需扩改四个读取器,工作量与
   §5.1"保持原样"冲突 —— 请确认。
 - **`待确认 B — 驾驶 GT 轨迹来源`。** 本文档依 §5.2 裁定 GT 轨迹 `gt_future_traj_ego` 在
-  ingest 预计算进 Lance,`TopicTimeSynchronizer` 只插值历史;§5.3 表格措辞把
+  ingest 预计算进 Lance,`TopicSyncProcessor` 只插值历史;§5.3 表格措辞把
   `raw_gt_trajectory` 也归给同步器。若你需要**读时**重推导(不打 Lance 轨迹列),同步器须
   额外读 `localization.parquet` 并做 ego 系投影 —— 请确认走预计算还是读时推导。
 - **O1 — 时间同步参数**:插值类型(线性 vs 样条)、容差阈值(提议 ±5 ms)、超限策略(无效
-  掩码 vs 丢弃)。`TopicTimeSynchronizer` 的字段默认值待定。
+  掩码 vs 丢弃)。`TopicSyncProcessor` 的字段默认值待定。
 - **O2 — 离线 VAE latent 预编码**:采纳则以 `LatentCacheReader` 处理器短路解码+编码,
   架构接受预计算 latent;决策须在 P2 结束前(影响 Lance schema 与 ingest 工具)。
 - **O5 — 数据治理**:去标识化与访问控制在 ingest 侧,所有权在本仓库之外确认。

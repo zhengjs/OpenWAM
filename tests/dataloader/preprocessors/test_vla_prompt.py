@@ -25,7 +25,7 @@ def make_data(nav="turn left", cot=None, ego=None):
 
 def build(**kwargs):
     return PreProcessorPipeline.from_config(PreprocessorChainConfig(
-        chain=[ProcessorSpec(name="vla_prompt", kwargs={"tokenizer": StubTokenizer(), **kwargs})]))
+        chain=[ProcessorSpec(name="VLAPromptTokenizeProcessor", kwargs={"tokenizer": StubTokenizer(), **kwargs})]))
 
 
 def test_prompt_tokens_masked_when_cot_present():
@@ -61,7 +61,7 @@ def test_tokenizer_none_builds_raw_prompt():
     """tokenizer=None (WAM path): the assembled prompt string lands in the
     dict for model-side text encode instead of crashing."""
     out = PreProcessorPipeline.from_config(PreprocessorChainConfig(
-        chain=[ProcessorSpec(name="vla_prompt", kwargs={"tokenizer": None})])
+        chain=[ProcessorSpec(name="VLAPromptTokenizeProcessor", kwargs={"tokenizer": None})])
     ).process(make_data(nav="go straight"))
     assert out[DatasetKey.PROMPT] == "go straight"
     assert "input_ids" not in out

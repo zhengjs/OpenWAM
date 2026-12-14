@@ -23,7 +23,7 @@ def test_pretraining_defaults_load_all_four_final_datasets():
         "oxe_droid": "Droid",
         "interndata_a1": "InternData-A1",
     }
-    assert config.dataloader.type == "mixture"
+    assert config.dataloader.type == "MixtureDataset"
     assert config.dataloader.weight_strategy == "proportional"
     assert set(config.dataloader.datasets) == set(expected)
     for name, directory in expected.items():
@@ -37,11 +37,19 @@ def test_pretraining_defaults_load_all_four_final_datasets():
     assert not (REPO_ROOT / "configs" / "dataloader" / "pretrain_data").exists()
 
 
-@pytest.mark.parametrize("name", ["agibotworld", "robocoin", "oxe_droid", "interndata_a1"])
-def test_flat_pretraining_configs_compose_as_standalone_dataloaders(name):
+@pytest.mark.parametrize(
+    "name,type_name",
+    [
+        ("agibotworld", "MultiAgiBotWorldDataset"),
+        ("robocoin", "MultiRobotCOINDataset"),
+        ("oxe_droid", "OxeDroidDataset"),
+        ("interndata_a1", "InternDataA1Dataset"),
+    ],
+)
+def test_flat_pretraining_configs_compose_as_standalone_dataloaders(name, type_name):
     with initialize_config_dir(config_dir=str(REPO_ROOT / "configs"), version_base=None):
         config = compose(config_name="train", overrides=[f"dataloader=robot/{name}"])
-    assert config.dataloader.type == name
+    assert config.dataloader.type == type_name
     assert config.dataloader.num_frames == 33
     assert config.dataloader.video_stride == 4
     assert config.dataloader.normalize_mode == "quantile"
@@ -89,7 +97,7 @@ def test_vla_experiment_chains_compose(name, variant, action_model_type):
     assert config.model.architecture.action_head.action_model_type == action_model_type
     # VLA pairs with the raw-width RoboTwin dataloader
     assert config.dataloader.unify_action is False
-    assert config.dataloader.type == "robotwin"
+    assert config.dataloader.type == "MultiTaskRoboTwinDataset"
     # training/project base blocks are inherited from train.yaml
     assert config.training.learning_rate > 0
     assert config.project.name == name + "_robotwin"
@@ -100,7 +108,7 @@ def test_wam_experiment_chain_composes():
         config = compose(config_name="train", overrides=["+experiment=wam"])
 
     assert config.model.architecture.framework == "dual_system"
-    assert config.dataloader.type == "robotwin"
+    assert config.dataloader.type == "MultiTaskRoboTwinDataset"
     assert config.dataloader.unify_action is True
     assert config.project.name == "wam_robotwin"
 

@@ -46,6 +46,7 @@ class ClipHandle:
         self._streams: Dict[str, "av.video.stream.VideoStream"] = {}
         self._frame_ts: Dict[str, np.ndarray] = {}
         self._ego_motion = None  # lazy parquet
+        self._topics: Dict[str, object] = {}  # lazy parquet, None when the file is absent
         self._calib = None  # lazy json
 
     # ----- video ---------------------------------------------------------------
@@ -119,6 +120,33 @@ class ClipHandle:
 
             self._ego_motion = pq.read_table(self.clip_uri / "topics" / "ego_motion.parquet")
         return self._ego_motion
+
+    def _topic(self, name: str):
+        """``topics/<name>.parquet`` read-once and cached; ``None`` when absent.
+
+        Optional topics (localization / navigation) are not guaranteed by the
+        Track B layout, so a missing file degrades to ``None`` instead of raising
+        — the runtime trajectory / navigation processors fall back accordingly.
+        """
+        if name not in self._topics:
+            path = self.clip_uri / "topics" / f"{name}.parquet"
+            if not path.is_file():
+                self._topics[name] = None
+            else:
+                import pyarrow.parquet as pq
+
+                self._topics[name] = pq.read_table(path)
+        return self._topics[name]
+
+    @property
+    def localization(self):
+        """``topics/localization.parquet`` (timestamp_ns, x, y, yaw) or ``None``."""
+        return self._topic("localization")
+
+    @property
+    def navigation(self):
+        """``topics/navigation.parquet`` (timestamp_ns, instruction[, cot_text]) or ``None``."""
+        return self._topic("navigation")
 
     @property
     def calib(self) -> dict:
