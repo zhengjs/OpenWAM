@@ -158,7 +158,7 @@ def test_single_system_instantiate():
     from openwam.model import build_architecture
 
     cfg = {"action_dim": 7, "video_dim": 64, "num_action_tokens": 5}
-    arch = build_architecture("single_system_vanilla", cfg)
+    arch = build_architecture("SingleSystemVanillaArchitecture", cfg)
     assert arch.action_dim == 7
 
 

@@ -58,7 +58,7 @@ def _cfg_has(cfg, key) -> bool:
 
 
 @register_architecture(
-    "tri_system_joint_self_attn",
+    "TriSystemJointSelfAttnArchitecture",
     status="supported",
     note="Tri-system OpenWAM-style: video + shared ActionDiT + understanding via "
     "trimodal joint attention with frozen Qwen3-VL.",

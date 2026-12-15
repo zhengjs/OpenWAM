@@ -1,8 +1,8 @@
-"""Train ↔ deploy numerical consistency tests for tri_system and dual_system_idm.
+"""Train ↔ deploy numerical consistency tests for tri_system and DualSystemIDMArchitecture.
 
 Both architectures take different shapes between training and deployment:
 
-- ``dual_system_idm`` trains a 3-branch teacher-forcing forward
+- ``DualSystemIDMArchitecture`` trains a 3-branch teacher-forcing forward
   ([noisy_video, cond_video, action]) and deploys a two-stage path
   (Stage 1 video-only → Stage 2 action with frozen video KV cache).
   The teacher-forcing mask blocks ``noisy_video → {cond_video, action}``,

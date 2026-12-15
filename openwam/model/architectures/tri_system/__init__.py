@@ -1,4 +1,4 @@
-"""Side-effect import of tri_system_joint_self_attn architecture."""
+"""Side-effect import of the TriSystemJointSelfAttnArchitecture."""
 
 from openwam.model.architectures.tri_system.joint_self_attn import (
     TriSystemJointSelfAttnArchitecture,

@@ -539,7 +539,7 @@ def test_mot_driver_runs_through_cosmos_predict25_5d_state():
         # now-renamed 'bidirectional').
         "attention_mask_mode": "mutual",
     }
-    arch = build_architecture("dual_system_self_attn", cfg)
+    arch = build_architecture("DualSystemSelfAttnArchitecture", cfg)
     arch.video_backbone = backbone
     driver = arch.build_mot_driver()
     arch.eval()

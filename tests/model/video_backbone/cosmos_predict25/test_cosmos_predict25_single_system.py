@@ -263,7 +263,11 @@ def _make_shared_arch(variant, num_blocks=2):
     if variant == "moe":
         cfg["expert_ffn_dim"] = 32
         cfg["bridge_layers"] = tuple(range(num_blocks))
-    arch = build_architecture(f"single_system_{variant}", cfg)
+    registry_name = {
+        "vanilla": "SingleSystemVanillaArchitecture",
+        "moe": "SingleSystemMoEArchitecture",
+    }[variant]
+    arch = build_architecture(registry_name, cfg)
     arch.video_backbone = backbone
     arch._device = torch.device("cpu")
     arch._dtype = torch.float32
@@ -279,7 +283,7 @@ def _forward_inputs(B=1):
     )
 
 
-def test_single_system_vanilla_forward_cosmos():
+def test_single_system_vanilla_architecture_forward_cosmos():
     arch = _make_shared_arch("vanilla")
     actions = torch.randn(1, 3, 7)
     video_out, action_pred = arch(actions, torch.tensor([0.5]), **_forward_inputs())
@@ -287,7 +291,7 @@ def test_single_system_vanilla_forward_cosmos():
     assert video_out.shape == (1, 16, 2, 8, 8) and torch.isfinite(video_out).all()
 
 
-def test_single_system_moe_forward_cosmos():
+def test_single_system_moe_architecture_forward_cosmos():
     arch = _make_shared_arch("moe")
     actions = torch.randn(1, 3, 7)
     video_out, action_pred = arch(actions, torch.tensor([0.5]), **_forward_inputs())

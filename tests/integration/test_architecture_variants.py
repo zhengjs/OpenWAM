@@ -1,10 +1,10 @@
 """Detailed load + run tests for the four production architecture variants.
 
 For each of:
-    - dual_system_cross_attn
-    - dual_system_self_attn
-    - single_system_vanilla
-    - single_system_moe
+    - DualSystemCrossAttnArchitecture
+    - DualSystemSelfAttnArchitecture
+    - SingleSystemVanillaArchitecture
+    - SingleSystemMoEArchitecture
 
 verify that:
   1. The architecture builds from a yaml-shaped config (canonical
@@ -110,11 +110,11 @@ def _run_compute_loss(arch):
 
 
 # ---------------------------------------------------------------------------
-# 1. dual_system_cross_attn
+# 1. DualSystemCrossAttnArchitecture
 # ---------------------------------------------------------------------------
 
 
-def test_dual_system_cross_attn_bridge_interval_1():
+def test_dual_system_cross_attn_architecture_bridge_interval_1():
     """bridge_interval=1: every video DiT layer feeds the bridge → 30 ActionDiT layers."""
     cfg = {
         "framework": "dual_system",
@@ -127,7 +127,7 @@ def test_dual_system_cross_attn_bridge_interval_1():
         "ffn_dim": 1024,
         "num_heads": 8,
     }
-    arch = _build_arch("dual_system_cross_attn", cfg)
+    arch = _build_arch("DualSystemCrossAttnArchitecture", cfg)
 
     bl = arch.action_backbone.bridge_layers
     assert len(bl) == WAN_NUM_LAYERS, f"expected {WAN_NUM_LAYERS} bridge layers, got {len(bl)}"
@@ -135,7 +135,7 @@ def test_dual_system_cross_attn_bridge_interval_1():
     assert arch.action_backbone.num_layers == WAN_NUM_LAYERS, "ActionDiT num_layers must equal len(bridge_layers)"
 
     n_params = _count_params(arch.action_backbone)
-    print(f"\n[dual_system_cross_attn / interval=1] action_backbone params: {n_params:,}")
+    print(f"\n[DualSystemCrossAttnArchitecture / interval=1] action_backbone params: {n_params:,}")
 
     out = _run_compute_loss(arch)
     assert torch.isfinite(out["loss"])
@@ -143,7 +143,7 @@ def test_dual_system_cross_attn_bridge_interval_1():
     assert torch.isfinite(out["loss_video"])
 
 
-def test_dual_system_cross_attn_bridge_interval_2():
+def test_dual_system_cross_attn_architecture_bridge_interval_2():
     """bridge_interval=2: every other video DiT layer → 15 ActionDiT layers."""
     cfg = {
         "framework": "dual_system",
@@ -156,7 +156,7 @@ def test_dual_system_cross_attn_bridge_interval_2():
         "ffn_dim": 512,
         "num_heads": 4,
     }
-    arch = _build_arch("dual_system_cross_attn", cfg)
+    arch = _build_arch("DualSystemCrossAttnArchitecture", cfg)
 
     expected = tuple(range(0, WAN_NUM_LAYERS, 2))
     bl = arch.action_backbone.bridge_layers
@@ -165,13 +165,13 @@ def test_dual_system_cross_attn_bridge_interval_2():
     assert arch.action_backbone.num_layers == 15
 
     n_params = _count_params(arch.action_backbone)
-    print(f"\n[dual_system_cross_attn / interval=2] action_backbone params: {n_params:,}")
+    print(f"\n[DualSystemCrossAttnArchitecture / interval=2] action_backbone params: {n_params:,}")
 
     out = _run_compute_loss(arch)
     assert torch.isfinite(out["loss"])
 
 
-def test_dual_system_cross_attn_explicit_bridge_layers():
+def test_dual_system_cross_attn_architecture_explicit_bridge_layers():
     """Explicit bridge_layers list overrides interval mode and pins num_layers."""
     explicit = (0, 5, 10, 15, 20, 25, 29)
     cfg = {
@@ -184,18 +184,18 @@ def test_dual_system_cross_attn_explicit_bridge_layers():
         "ffn_dim": 512,
         "num_heads": 4,
     }
-    arch = _build_arch("dual_system_cross_attn", cfg)
+    arch = _build_arch("DualSystemCrossAttnArchitecture", cfg)
 
     assert arch.action_backbone.bridge_layers == explicit
     assert len(arch.action_backbone.bridge_layers) == 7
     assert arch.action_backbone.num_layers == 7
 
     n_params = _count_params(arch.action_backbone)
-    print(f"\n[dual_system_cross_attn / explicit-7] action_backbone params: {n_params:,}")
+    print(f"\n[DualSystemCrossAttnArchitecture / explicit-7] action_backbone params: {n_params:,}")
     _run_compute_loss(arch)
 
 
-def test_dual_system_cross_attn_heterogeneous_dim():
+def test_dual_system_cross_attn_architecture_heterogeneous_dim():
     """cross_attn must accept ``dim != num_heads * attn_head_dim`` (FastWAM-Joint layout).
 
     Mirrors joint_self_attn's heterogeneous-hidden support so a single
@@ -218,7 +218,7 @@ def test_dual_system_cross_attn_heterogeneous_dim():
         "num_heads": 24,
         "attn_head_dim": 128,
     }
-    arch = _build_arch("dual_system_cross_attn", cfg, num_layers=WAN_NUM_LAYERS)
+    arch = _build_arch("DualSystemCrossAttnArchitecture", cfg, num_layers=WAN_NUM_LAYERS)
 
     ab = arch.action_backbone
     assert ab.dim == 1024, "residual hidden dim should match cfg.dim"
@@ -232,7 +232,7 @@ def test_dual_system_cross_attn_heterogeneous_dim():
     assert block0.self_attn.o.out_features == 1024
 
     n_params = _count_params(arch.action_backbone)
-    print(f"\n[dual_system_cross_attn / heterogeneous dim=1024,h=24,hd=128] action_backbone params: {n_params:,}")
+    print(f"\n[DualSystemCrossAttnArchitecture / heterogeneous dim=1024,h=24,hd=128] action_backbone params: {n_params:,}")
 
     out = _run_compute_loss(arch)
     assert torch.isfinite(out["loss"])
@@ -240,7 +240,7 @@ def test_dual_system_cross_attn_heterogeneous_dim():
     assert torch.isfinite(out["loss_video"])
 
 
-def test_dual_system_cross_attn_inherits_geometry_from_video_backbone():
+def test_dual_system_cross_attn_architecture_inherits_geometry_from_video_backbone():
     """cross_attn must auto-resolve num_heads / attn_head_dim from the loaded
     video backbone when cfg omits them (mirrors joint_self_attn). Regression
     guard for the vb-derived ``setdefault`` block in
@@ -327,11 +327,11 @@ def test_text_dim_falls_back_to_4096_when_backbone_silent():
 
 
 # ---------------------------------------------------------------------------
-# 2. dual_system_self_attn
+# 2. DualSystemSelfAttnArchitecture
 # ---------------------------------------------------------------------------
 
 
-def test_dual_system_self_attn_bridge_interval_1():
+def test_dual_system_self_attn_architecture_bridge_interval_1():
     """joint_self_attn requires bridge_interval=1 (one MoT layer per video DiT block)."""
     # MoT driver runs a single mixed attention at every layer; len(bridge_layers)
     # must equal the video backbone's num_layers, and the action hidden dim must
@@ -346,7 +346,7 @@ def test_dual_system_self_attn_bridge_interval_1():
         "ffn_dim": 4 * WAN_VIDEO_DIM,
         "num_heads": 4,
     }
-    arch = _build_arch("dual_system_self_attn", cfg)
+    arch = _build_arch("DualSystemSelfAttnArchitecture", cfg)
 
     bl = arch.action_backbone.bridge_layers
     assert len(bl) == WAN_NUM_LAYERS, f"expected {WAN_NUM_LAYERS} MoT layers, got {len(bl)}"
@@ -362,11 +362,11 @@ def test_dual_system_self_attn_bridge_interval_1():
     assert arch._mot_driver.num_layers == WAN_NUM_LAYERS
 
     n_params = _count_params(arch.action_backbone)
-    print(f"\n[dual_system_self_attn / interval=1] action_backbone params: {n_params:,}")
+    print(f"\n[DualSystemSelfAttnArchitecture / interval=1] action_backbone params: {n_params:,}")
     _run_compute_loss(arch)
 
 
-def test_dual_system_self_attn_rejects_interval_gt_1():
+def test_dual_system_self_attn_architecture_rejects_interval_gt_1():
     """joint_self_attn rejects bridge_interval>1 — every video layer must have a MoT step."""
     cfg = {
         "framework": "dual_system",
@@ -381,15 +381,15 @@ def test_dual_system_self_attn_rejects_interval_gt_1():
     # Architecture constructs an ActionDiT with 10 layers, then DualSystemMoTDriver
     # validates layer-count parity and raises.
     with pytest.raises(ValueError, match="num_layers"):
-        _build_arch("dual_system_self_attn", cfg)
+        _build_arch("DualSystemSelfAttnArchitecture", cfg)
 
 
 # ---------------------------------------------------------------------------
-# 3. single_system_vanilla
+# 3. SingleSystemVanillaArchitecture
 # ---------------------------------------------------------------------------
 
 
-def test_single_system_vanilla_loads_and_runs():
+def test_single_system_vanilla_architecture_loads_and_runs():
     """Vanilla SingleSystem has no experts — action rides the video DiT."""
     cfg = {
         "framework": "single_system",
@@ -397,17 +397,17 @@ def test_single_system_vanilla_loads_and_runs():
         "action_dim": ACTION_DIM,
         "max_action_len": 64,
     }
-    arch = _build_arch("single_system_vanilla", cfg)
+    arch = _build_arch("SingleSystemVanillaArchitecture", cfg)
 
     assert arch.action_backbone.bridge_layers == ()
 
     n_params = _count_params(arch.action_backbone)
-    print(f"\n[single_system_vanilla] action_backbone params: {n_params:,}")
+    print(f"\n[SingleSystemVanillaArchitecture] action_backbone params: {n_params:,}")
     out = _run_compute_loss(arch)
     assert torch.isfinite(out["loss"])
 
 
-def test_single_system_vanilla_with_proprio_loads_and_runs():
+def test_single_system_vanilla_architecture_with_proprio_loads_and_runs():
     """Vanilla SingleSystem can consume proprio as a trailing state token."""
     cfg = {
         "framework": "single_system",
@@ -417,14 +417,14 @@ def test_single_system_vanilla_with_proprio_loads_and_runs():
         "use_proprioception": True,
         "state_dim": ACTION_DIM,
     }
-    arch = _build_arch("single_system_vanilla", cfg)
+    arch = _build_arch("SingleSystemVanillaArchitecture", cfg)
 
     assert arch.uses_proprioception
     out = _run_compute_loss(arch)
     assert torch.isfinite(out["loss"])
 
 
-def test_single_system_vanilla_with_proprio_requires_state_dim():
+def test_single_system_vanilla_architecture_with_proprio_requires_state_dim():
     """SingleSystem state-token path fails loudly when state_dim is missing."""
     cfg = {
         "framework": "single_system",
@@ -435,10 +435,10 @@ def test_single_system_vanilla_with_proprio_requires_state_dim():
     }
 
     with pytest.raises(ValueError, match="state_dim"):
-        _build_arch("single_system_vanilla", cfg)
+        _build_arch("SingleSystemVanillaArchitecture", cfg)
 
 
-def test_single_system_vanilla_with_proprio_requires_proprio():
+def test_single_system_vanilla_architecture_with_proprio_requires_proprio():
     """When enabled, proprio must be provided explicitly to the forward path."""
     cfg = {
         "framework": "single_system",
@@ -448,7 +448,7 @@ def test_single_system_vanilla_with_proprio_requires_proprio():
         "use_proprioception": True,
         "state_dim": ACTION_DIM,
     }
-    arch = _build_arch("single_system_vanilla", cfg)
+    arch = _build_arch("SingleSystemVanillaArchitecture", cfg)
     arch.init_training_schedulers(1000)
     actions = torch.randn(1, T_ACTION, ACTION_DIM)
     inputs = _make_fake_loss_inputs(B=1, action_dim=ACTION_DIM, T_action=T_ACTION, video_dim=WAN_VIDEO_DIM)
@@ -457,7 +457,7 @@ def test_single_system_vanilla_with_proprio_requires_proprio():
         arch.compute_loss(**inputs, actions=actions)
 
 
-def test_single_system_vanilla_with_proprio_validates_state_shape():
+def test_single_system_vanilla_architecture_with_proprio_validates_state_shape():
     """The shared state encoder accepts only [B, D] or [B, 1, D] with matching D."""
     cfg = {
         "framework": "single_system",
@@ -467,7 +467,7 @@ def test_single_system_vanilla_with_proprio_validates_state_shape():
         "use_proprioception": True,
         "state_dim": ACTION_DIM,
     }
-    arch = _build_arch("single_system_vanilla", cfg)
+    arch = _build_arch("SingleSystemVanillaArchitecture", cfg)
 
     with pytest.raises(ValueError, match="last dim"):
         arch.action_backbone.encode_state(torch.randn(1, ACTION_DIM + 1))
@@ -475,7 +475,7 @@ def test_single_system_vanilla_with_proprio_validates_state_shape():
         arch.action_backbone.encode_state(torch.randn(1, 2, ACTION_DIM))
 
 
-def test_single_system_vanilla_with_proprio_broadcasts_single_state():
+def test_single_system_vanilla_architecture_with_proprio_broadcasts_single_state():
     """A single deploy-style proprio state broadcasts to the action/video batch."""
     cfg = {
         "framework": "single_system",
@@ -485,7 +485,7 @@ def test_single_system_vanilla_with_proprio_broadcasts_single_state():
         "use_proprioception": True,
         "state_dim": ACTION_DIM,
     }
-    arch = _build_arch("single_system_vanilla", cfg)
+    arch = _build_arch("SingleSystemVanillaArchitecture", cfg)
     arch.init_training_schedulers(1000)
     actions = torch.randn(2, T_ACTION, ACTION_DIM)
     inputs = _make_fake_loss_inputs(B=2, action_dim=ACTION_DIM, T_action=T_ACTION, video_dim=WAN_VIDEO_DIM)
@@ -495,7 +495,7 @@ def test_single_system_vanilla_with_proprio_broadcasts_single_state():
     assert torch.isfinite(out["loss"])
 
 
-def test_single_system_vanilla_with_proprio_rejects_bad_batch_match():
+def test_single_system_vanilla_architecture_with_proprio_rejects_bad_batch_match():
     """State-token batch size must match action/video batch unless it is a singleton."""
     cfg = {
         "framework": "single_system",
@@ -505,7 +505,7 @@ def test_single_system_vanilla_with_proprio_rejects_bad_batch_match():
         "use_proprioception": True,
         "state_dim": ACTION_DIM,
     }
-    arch = _build_arch("single_system_vanilla", cfg)
+    arch = _build_arch("SingleSystemVanillaArchitecture", cfg)
     arch.init_training_schedulers(1000)
     actions = torch.randn(2, T_ACTION, ACTION_DIM)
     inputs = _make_fake_loss_inputs(B=2, action_dim=ACTION_DIM, T_action=T_ACTION, video_dim=WAN_VIDEO_DIM)
@@ -515,7 +515,7 @@ def test_single_system_vanilla_with_proprio_rejects_bad_batch_match():
         arch.compute_loss(**inputs, actions=actions)
 
 
-def test_single_system_vanilla_with_proprio_conditions_video_only_path():
+def test_single_system_vanilla_architecture_with_proprio_conditions_video_only_path():
     """State tokens should still condition video when no action stream is stepped."""
     cfg = {
         "framework": "single_system",
@@ -525,7 +525,7 @@ def test_single_system_vanilla_with_proprio_conditions_video_only_path():
         "use_proprioception": True,
         "state_dim": ACTION_DIM,
     }
-    arch = _build_arch("single_system_vanilla", cfg)
+    arch = _build_arch("SingleSystemVanillaArchitecture", cfg)
     inputs = _make_fake_loss_inputs(B=1, action_dim=ACTION_DIM, T_action=T_ACTION, video_dim=WAN_VIDEO_DIM)
     inputs["latents"] = inputs["input_latents"]
 
@@ -543,11 +543,11 @@ def test_single_system_vanilla_with_proprio_conditions_video_only_path():
 
 
 # ---------------------------------------------------------------------------
-# 4. single_system_moe
+# 4. SingleSystemMoEArchitecture
 # ---------------------------------------------------------------------------
 
 
-def test_single_system_moe_default_all_layers():
+def test_single_system_moe_architecture_default_all_layers():
     """MoE with ``bridge_layers: null + bridge_interval: 1``: one expert per video DiT layer."""
     cfg = {
         "framework": "single_system",
@@ -565,12 +565,12 @@ def test_single_system_moe_default_all_layers():
     assert len(arch.action_backbone.expert_blocks) == WAN_NUM_LAYERS
 
     n_params = _count_params(arch.action_backbone)
-    print(f"\n[single_system_moe / default-all-layers] action_backbone params: {n_params:,}")
+    print(f"\n[SingleSystemMoEArchitecture / default-all-layers] action_backbone params: {n_params:,}")
     out = _run_compute_loss(arch)
     assert torch.isfinite(out["loss"])
 
 
-def test_single_system_moe_with_proprio_loads_and_runs():
+def test_single_system_moe_architecture_with_proprio_loads_and_runs():
     """MoE SingleSystem can consume proprio without applying experts to state tokens."""
     cfg = {
         "framework": "single_system",
@@ -589,7 +589,7 @@ def test_single_system_moe_with_proprio_loads_and_runs():
     assert torch.isfinite(out["loss"])
 
 
-def test_single_system_moe_interval_uses_video_backbone_num_layers():
+def test_single_system_moe_architecture_interval_uses_video_backbone_num_layers():
     """MoE expert_interval resolves from the attached video backbone depth."""
     cfg = {
         "framework": "single_system",
@@ -605,7 +605,7 @@ def test_single_system_moe_interval_uses_video_backbone_num_layers():
     assert arch.action_backbone.bridge_layers == (0, 2)
 
 
-def test_single_system_moe_interval_requires_video_backbone():
+def test_single_system_moe_architecture_interval_requires_video_backbone():
     """Interval mode should not fall back to num_dit_layers/30 without a backbone."""
     from openwam.model import build_architecture
 
@@ -620,10 +620,10 @@ def test_single_system_moe_interval_requires_video_backbone():
     }
 
     with pytest.raises(ValueError, match="num_layers must be provided"):
-        build_architecture("single_system_moe", cfg)
+        build_architecture("SingleSystemMoEArchitecture", cfg)
 
 
-def test_single_system_moe_forward_rejects_expert_layers_beyond_backbone_depth():
+def test_single_system_moe_architecture_forward_rejects_expert_layers_beyond_backbone_depth():
     """Explicit expert layers can build without a backbone but must match the attached backbone at forward."""
     cfg = {
         "framework": "single_system",
@@ -633,7 +633,7 @@ def test_single_system_moe_forward_rejects_expert_layers_beyond_backbone_depth()
         "expert_ffn_dim": 256,
         "bridge_layers": [0, 5],
     }
-    arch = _build_arch("single_system_moe", cfg, num_layers=4)
+    arch = _build_arch("SingleSystemMoEArchitecture", cfg, num_layers=4)
     arch.init_training_schedulers(1000)
     actions = torch.randn(1, T_ACTION, ACTION_DIM)
     inputs = _make_fake_loss_inputs(B=1, action_dim=ACTION_DIM, T_action=T_ACTION, video_dim=WAN_VIDEO_DIM)
@@ -642,7 +642,7 @@ def test_single_system_moe_forward_rejects_expert_layers_beyond_backbone_depth()
         arch.compute_loss(**inputs, actions=actions)
 
 
-def test_single_system_moe_explicit_expert_layers():
+def test_single_system_moe_architecture_explicit_expert_layers():
     """Explicit expert_layers controls which video DiT layers carry an expert FFN."""
     bridge_layers = (1, 4, 7, 10, 13, 16, 19, 22, 25, 28)
     cfg = {
@@ -658,7 +658,7 @@ def test_single_system_moe_explicit_expert_layers():
     assert len(arch.action_backbone.expert_blocks) == len(bridge_layers) == 10
 
     n_params = _count_params(arch.action_backbone)
-    print(f"\n[single_system_moe / explicit-10] action_backbone params: {n_params:,}")
+    print(f"\n[SingleSystemMoEArchitecture / explicit-10] action_backbone params: {n_params:,}")
     _run_compute_loss(arch)
 
 

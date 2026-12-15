@@ -1,7 +1,7 @@
 """Registry + config resolution tests for the VLA architecture family.
 
 Verifies:
-  1. ``vla_system`` owns every (framework=vla, variant) index entry — it is
+  1. ``VLASystemArchitecture`` owns every (framework=vla, variant) index entry — it is
      the ONE registry name for the family (the per-variant subclasses were
      deleted after the loss reproduction gate pinned equivalence).
   2. ``resolve_architecture_config`` flattens the VLA ``architecture:`` block
@@ -25,10 +25,10 @@ def test_vla_names_registered():
         ARCHITECTURE_SUPPORT,
     )
 
-    assert "vla_system" in ARCHITECTURE_REGISTRY
-    assert ARCHITECTURE_SUPPORT["vla_system"].supported
+    assert "VLASystemArchitecture" in ARCHITECTURE_REGISTRY
+    assert ARCHITECTURE_SUPPORT["VLASystemArchitecture"].supported
     for variant in ("system", "oftp", "pi", "groot"):
-        assert _FRAMEWORK_VARIANT_INDEX[("vla", variant)] == "vla_system"
+        assert _FRAMEWORK_VARIANT_INDEX[("vla", variant)] == "VLASystemArchitecture"
 
 
 def test_vla_base_classes_inherit_common_root():
@@ -42,7 +42,7 @@ def test_vla_base_classes_inherit_common_root():
 
 @pytest.mark.parametrize(
     "variant,registry_name",
-    [("oftp", "vla_system"), ("pi", "vla_system"), ("groot", "vla_system")],
+    [("oftp", "VLASystemArchitecture"), ("pi", "VLASystemArchitecture"), ("groot", "VLASystemArchitecture")],
 )
 def test_vla_resolve_framework_variant(variant, registry_name):
     from openwam.model import resolve_architecture_config
@@ -80,7 +80,7 @@ def test_vla_yaml_hydra_composes():
     from openwam.model import resolve_architecture_config
 
     resolved = resolve_architecture_config(cfg.model)
-    assert resolved.registry_name == "vla_system"
+    assert resolved.registry_name == "VLASystemArchitecture"
     assert resolved.params["vlm_backbone"].name == "qwen3_vl_vla"
 
 
@@ -104,4 +104,4 @@ def test_vla_yaml_pi_variant_override_composes():
 
     from openwam.model import resolve_architecture_config
 
-    assert resolve_architecture_config(cfg.model).registry_name == "vla_system"
+    assert resolve_architecture_config(cfg.model).registry_name == "VLASystemArchitecture"

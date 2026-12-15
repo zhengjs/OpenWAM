@@ -3,8 +3,8 @@
 Mirrors ``video_backbone/registry.py``. The host architecture (tri_system) builds
 its frozen VLM through ``build_vlm_backbone`` instead of importing a concrete
 class, so adding a VLM implementation needs no edit to the architecture layer
-(C2). Registrations live at the bottom of the package ``__init__`` so subclasses
-stay free of registry imports.
+(C2). The built-ins register in ``_register_builtins`` at the bottom of this
+module; the local import keeps subclasses free of registry imports.
 """
 
 from __future__ import annotations
@@ -38,3 +38,19 @@ def build_vlm_backbone(name: str, **kwargs: Any) -> VlmBackbone:
         available = ", ".join(sorted(_VLM_BACKBONE_REGISTRY)) or "(none)"
         raise KeyError(f"Unknown VLM backbone '{name}'. Available: {available}")
     return _VLM_BACKBONE_REGISTRY[name](**kwargs)
+
+
+def _register_builtins() -> None:
+    """Register the built-in VLM backbones.
+
+    Both names map to the same class; the behavior differences live in
+    ``configs/model/vlm_backbone/*.yaml``. The import stays local so the
+    implementation module needs only ``base`` (no import cycle).
+    """
+    from openwam.model.vlm_backbone.qwen3_vl_backbone import Qwen3VLBackbone
+
+    register_vlm_backbone("qwen3_vl_2b")(Qwen3VLBackbone)
+    register_vlm_backbone("qwen3_vl_vla")(Qwen3VLBackbone)
+
+
+_register_builtins()

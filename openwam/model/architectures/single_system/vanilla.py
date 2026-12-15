@@ -28,7 +28,7 @@ from openwam.model.architectures.utils.mask_modes import (
 
 
 @register_architecture(
-    "single_system_vanilla",
+    "SingleSystemVanillaArchitecture",
     status="supported",
     note="SingleSystem vanilla: action tokens share the video DiT with no expert FFN.",
     framework="single_system",

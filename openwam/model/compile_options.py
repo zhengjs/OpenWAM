@@ -127,7 +127,7 @@ def _fast_path_compile_cfg(
 def self_attn_compile_cfg(compile_cfg: Any) -> Any:
     """Return the narrow self-attention compile section.
 
-    ``optimization.compile.enabled=true`` lets ``dual_system_self_attn`` select
+    ``optimization.compile.enabled=true`` lets ``DualSystemSelfAttnArchitecture`` select
     the existing MoT-loop helper. The section name remains explicit so the
     helper can keep its own torch.compile options.
     """

@@ -148,7 +148,7 @@ _VARIANTS: dict = {
 
 
 @register_architecture(
-    "vla_system",
+    "VLASystemArchitecture",
     status="supported",
     note="VLA System: config-driven vlm_backbone + connector + action_head composition (§6.3).",
     framework="vla",

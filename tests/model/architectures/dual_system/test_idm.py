@@ -34,7 +34,7 @@ def _make_idm(dim=64, video_dim=64):
         "bridge_layers": (0, 2),
         "idm_video_cond_noise_prob": 0.5,
     }
-    return build_architecture("dual_system_idm", cfg)
+    return build_architecture("DualSystemIDMArchitecture", cfg)
 
 
 def test_idm_registered():
@@ -42,7 +42,7 @@ def test_idm_registered():
     from openwam.model import list_supported_architectures
 
     supported = list_supported_architectures()
-    assert "dual_system_idm" in supported
+    assert "DualSystemIDMArchitecture" in supported
 
 
 def test_idm_construction():
@@ -73,7 +73,7 @@ def test_idm_rejects_out_of_range_cond_noise_prob():
     }
     for bad in (-0.1, 1.5):
         with pytest.raises(ValueError, match="idm_video_cond_noise_prob must be in"):
-            build_architecture("dual_system_idm", {**base_cfg, "idm_video_cond_noise_prob": bad})
+            build_architecture("DualSystemIDMArchitecture", {**base_cfg, "idm_video_cond_noise_prob": bad})
 
 
 def test_idm_legacy_cond_noise_key_still_works():
@@ -81,7 +81,7 @@ def test_idm_legacy_cond_noise_key_still_works():
     from openwam.model import build_architecture
 
     arch = build_architecture(
-        "dual_system_idm",
+        "DualSystemIDMArchitecture",
         {
             "framework": "dual_system",
             "variant": "idm",
@@ -106,7 +106,7 @@ def test_idm_ignores_attention_mask_mode():
     from openwam.model import build_architecture
 
     arch = build_architecture(
-        "dual_system_idm",
+        "DualSystemIDMArchitecture",
         {
             "framework": "dual_system",
             "variant": "idm",
@@ -211,7 +211,7 @@ def test_idm_resolve_from_framework_variant():
     from openwam.model.architectures.registry import _FRAMEWORK_VARIANT_INDEX
 
     assert ("dual_system", "idm") in _FRAMEWORK_VARIANT_INDEX
-    assert _FRAMEWORK_VARIANT_INDEX[("dual_system", "idm")] == "dual_system_idm"
+    assert _FRAMEWORK_VARIANT_INDEX[("dual_system", "idm")] == "DualSystemIDMArchitecture"
 
 
 class _CapturePrepareVideoBackbone(nn.Module):

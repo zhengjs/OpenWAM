@@ -221,7 +221,7 @@ def test_ckpt_loader_marks_resume_but_not_finetune(tmp_path, monkeypatch):
     captured = {}
 
     class _Arch:
-        registry_name = "dual_system_joint_self_attn"
+        registry_name = "DualSystemSelfAttnArchitecture"
         params = {"video_backbone": {}}
 
     class _Built:

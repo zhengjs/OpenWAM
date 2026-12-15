@@ -11,7 +11,7 @@ def _action_context(ab, batch_size: int, seq_len: int = 4):
     return torch.randn(batch_size, seq_len, ab.text_dim), torch.ones(batch_size, seq_len, dtype=torch.bool)
 
 
-def _make_dual_system_cross_attn_fixture():
+def _make_dual_system_cross_attn_architecture_fixture():
     from openwam.model import build_architecture
 
     cfg = {
@@ -26,12 +26,12 @@ def _make_dual_system_cross_attn_fixture():
         "bridge_layers": (0, 1),
         "text_dim": 16,
     }
-    arch = build_architecture("dual_system_cross_attn", cfg)
+    arch = build_architecture("DualSystemCrossAttnArchitecture", cfg)
     arch.eval()
     return arch
 
 
-def _dual_system_cross_attn_inputs(arch, seed: int):
+def _dual_system_cross_attn_architecture_inputs(arch, seed: int):
     g = torch.Generator().manual_seed(seed)
     actions = torch.randn(1, 3, 7, generator=g)
     timestep = torch.tensor([0.5])
@@ -48,13 +48,13 @@ def test_architecture_support_lists():
     )
 
     supported = list_supported_architectures()
-    assert "dual_system_cross_attn" in supported
-    assert "dual_system_self_attn" in supported
-    assert "dual_system_idm" in supported
-    assert "single_system_vanilla" in supported
-    assert "single_system_moe" in supported
-    assert get_architecture_support("single_system_moe").status == "supported"
-    assert get_architecture_support("single_system_vanilla").status == "supported"
+    assert "DualSystemCrossAttnArchitecture" in supported
+    assert "DualSystemSelfAttnArchitecture" in supported
+    assert "DualSystemIDMArchitecture" in supported
+    assert "SingleSystemVanillaArchitecture" in supported
+    assert "SingleSystemMoEArchitecture" in supported
+    assert get_architecture_support("SingleSystemMoEArchitecture").status == "supported"
+    assert get_architecture_support("SingleSystemVanillaArchitecture").status == "supported"
 
 
 def test_tri_system_rejects_vlm_freeze_in_model_config():
@@ -120,7 +120,7 @@ def test_openwam_trainer_uses_strategy_freeze_for_tri_system_vlm(monkeypatch):
             "Resolved",
             (),
             {
-                "registry_name": "tri_system_joint_self_attn",
+                "registry_name": "TriSystemJointSelfAttnArchitecture",
                 "params": {},
                 "canonical": type("Canonical", (), {"framework": "tri_system", "variant": "joint_self_attn"})(),
             },
@@ -169,7 +169,7 @@ def test_build_architecture_unknown():
         build_architecture("nonexistent", {})
 
 
-def test_single_system_moe_encode_apply_decode():
+def test_single_system_moe_architecture_encode_apply_decode():
     """MoE apply_expert direct-call loop preserves the action-token shape.
     (encode/decode shape contracts live in the smoke and variant suites.)"""
     from openwam.model import build_architecture
@@ -182,7 +182,7 @@ def test_single_system_moe_encode_apply_decode():
         "expert_ffn_dim": 256,
         "bridge_layers": (0, 1),
     }
-    arch = build_architecture("single_system_moe", cfg)
+    arch = build_architecture("SingleSystemMoEArchitecture", cfg)
     arch.eval()
     ab = arch.action_backbone
 
@@ -231,7 +231,7 @@ def test_dual_system_bridge_interval_missing_raises():
         "bridge_layers": None,
     }
     with pytest.raises(ValueError, match="bridge_layers is null but bridge_interval is not set"):
-        build_architecture("dual_system_cross_attn", cfg)
+        build_architecture("DualSystemCrossAttnArchitecture", cfg)
 
 
 def test_action_self_attention_rope_breaks_permutation_equivariance():
@@ -419,7 +419,7 @@ def test_dual_system_joint_self_attn_pre_post_attn_round_trip():
         "video_dim": 32,
         "bridge_layers": (0,),
     }
-    arch = build_architecture("dual_system_self_attn", cfg)
+    arch = build_architecture("DualSystemSelfAttnArchitecture", cfg)
     arch.eval()
 
     noisy_actions = torch.randn(2, 5, 7)
@@ -462,7 +462,7 @@ def test_dual_system_joint_cross_attn_passes_appended_proprio_context_to_action(
         "state_dim": 7,
         "text_dim": 16,
     }
-    arch = build_architecture("dual_system_cross_attn", cfg)
+    arch = build_architecture("DualSystemCrossAttnArchitecture", cfg)
     arch.video_backbone = _MockVideoBackbone(dim=32, num_layers=1, num_heads=4)
     arch.eval()
 
@@ -498,9 +498,9 @@ def test_dual_system_joint_cross_attn_passes_appended_proprio_context_to_action(
 def test_action_dit_cross_attn_bridge_tuple_matches_dict():
     """Ordered bridge tuple path should preserve the existing dict-path result."""
 
-    arch = _make_dual_system_cross_attn_fixture()
+    arch = _make_dual_system_cross_attn_architecture_fixture()
     ab = arch.action_backbone
-    actions, bridges, timestep, context, context_mask = _dual_system_cross_attn_inputs(arch, 7)
+    actions, bridges, timestep, context, context_mask = _dual_system_cross_attn_architecture_inputs(arch, 7)
     bridge_tuple = ab.bridge_tuple_from_dict(bridges)
 
     with torch.no_grad():
@@ -537,7 +537,11 @@ def _build_dual_system_compile_arch(variant: str):
         "bridge_layers": (0, 1),
         "text_dim": 16,
     }
-    arch = build_architecture(f"dual_system_{variant}", cfg)
+    registry_name = {
+        "self_attn": "DualSystemSelfAttnArchitecture",
+        "idm": "DualSystemIDMArchitecture",
+    }[variant]
+    arch = build_architecture(registry_name, cfg)
     arch.video_backbone = _MockVideoBackbone(dim=32, num_layers=2, num_heads=4)
     arch.build_mot_driver()
     return arch
@@ -566,7 +570,7 @@ def _build_tri_system_compile_arch():
     "build_arch, compile_cfg, compiled_attr, expect_compile, wrapper_check",
     [
         pytest.param(
-            _make_dual_system_cross_attn_fixture,
+            _make_dual_system_cross_attn_architecture_fixture,
             {"mode": "none"},
             "_compiled_action_forward",
             False,
@@ -574,7 +578,7 @@ def _build_tri_system_compile_arch():
             id="cross_attn_mode_none_stays_eager",
         ),
         pytest.param(
-            _make_dual_system_cross_attn_fixture,
+            _make_dual_system_cross_attn_architecture_fixture,
             {"mode": "auto", "cross_attn": {"torch_mode": "reduce-overhead", "dynamic": False}},
             "_compiled_action_forward",
             True,
@@ -634,8 +638,8 @@ def test_apply_compile_optimizations_dispatch(build_arch, compile_cfg, compiled_
 def test_dual_system_joint_cross_attn_compiled_action_path_matches_eager():
     from omegaconf import OmegaConf
 
-    arch = _make_dual_system_cross_attn_fixture()
-    actions, bridges, timestep, context, context_mask = _dual_system_cross_attn_inputs(arch, 11)
+    arch = _make_dual_system_cross_attn_architecture_fixture()
+    actions, bridges, timestep, context, context_mask = _dual_system_cross_attn_architecture_inputs(arch, 11)
 
     with torch.no_grad():
         eager_out = arch._predict_actions_from_bridges(
@@ -674,9 +678,9 @@ def test_dual_system_joint_cross_attn_compiled_action_path_matches_eager():
 def test_dual_system_joint_cross_attn_compile_skips_checkpointed_path():
     from omegaconf import OmegaConf
 
-    arch = _make_dual_system_cross_attn_fixture()
+    arch = _make_dual_system_cross_attn_architecture_fixture()
     arch.action_backbone.eval()
-    actions, bridges, timestep, context, context_mask = _dual_system_cross_attn_inputs(arch, 11)
+    actions, bridges, timestep, context, context_mask = _dual_system_cross_attn_architecture_inputs(arch, 11)
     calls = {"n": 0}
 
     def _counting_compile(fn, **_kwargs):
@@ -703,7 +707,7 @@ def test_dual_system_joint_cross_attn_compile_skips_checkpointed_path():
     assert out.shape == actions.shape
 
 
-def test_dual_system_idm_action_cache_tensor_loop_matches_eager_full_mask_path():
+def test_dual_system_idm_architecture_action_cache_tensor_loop_matches_eager_full_mask_path():
     from openwam.model import build_architecture
     from openwam.model.video_backbone.base import BlockLoopState
     from tests.train.test_openwam_trainer import _MockVideoBackbone
@@ -719,7 +723,7 @@ def test_dual_system_idm_action_cache_tensor_loop_matches_eager_full_mask_path()
         "bridge_layers": (0, 1),
         "text_dim": 16,
     }
-    arch = build_architecture("dual_system_idm", cfg)
+    arch = build_architecture("DualSystemIDMArchitecture", cfg)
     arch.video_backbone = _MockVideoBackbone(dim=32, num_layers=2, num_heads=4)
     driver = arch.build_mot_driver()
     arch.eval()
@@ -798,8 +802,8 @@ def test_dual_system_idm_action_cache_tensor_loop_matches_eager_full_mask_path()
 @pytest.mark.parametrize(
     "registry_name, expected_variant",
     [
-        pytest.param("single_system_vanilla", "vanilla", id="vanilla"),
-        pytest.param("single_system_moe", "moe", id="moe"),
+        pytest.param("SingleSystemVanillaArchitecture", "vanilla", id="vanilla"),
+        pytest.param("SingleSystemMoEArchitecture", "moe", id="moe"),
     ],
 )
 def test_normalize_architecture_spec_single_system(registry_name, expected_variant):
@@ -815,13 +819,13 @@ def test_normalize_architecture_spec_single_system(registry_name, expected_varia
     "registry_name, cfg, expected_variant, expected_options",
     [
         pytest.param(
-            "dual_system_cross_attn",
+            "DualSystemCrossAttnArchitecture",
             {"detach_bridge": False},
             "joint_cross_attn",
             {"detach_bridge": False},
             id="joint_cross_attn_detach_false",
         ),
-        pytest.param("dual_system_self_attn", None, "joint_self_attn", {}, id="joint_self_attn"),
+        pytest.param("DualSystemSelfAttnArchitecture", None, "joint_self_attn", {}, id="joint_self_attn"),
     ],
 )
 def test_normalize_architecture_spec_dual_system(registry_name, cfg, expected_variant, expected_options):
@@ -845,7 +849,7 @@ def test_normalize_architecture_spec_dual_system(registry_name, cfg, expected_va
             },
             {"dim": 128, "num_heads": 4},
             256,
-            "dual_system_cross_attn",
+            "DualSystemCrossAttnArchitecture",
             "joint_cross_attn",
             {"detach_bridge": True, "video_dim": 256, "dim": 128},
             id="dual_system_canonical_fields",
@@ -859,10 +863,10 @@ def test_normalize_architecture_spec_dual_system(registry_name, cfg, expected_va
             },
             {},
             192,
-            "single_system_moe",
+            "SingleSystemMoEArchitecture",
             "moe",
             {"framework": "single_system", "variant": "moe", "video_dim": 192},
-            id="single_system_moe_canonical_fields",
+            id="SingleSystemMoEArchitecture_canonical_fields",
         ),
     ],
 )

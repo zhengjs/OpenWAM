@@ -486,7 +486,7 @@ def test_tri_system_yaml_mask_settings_resolve_to_driver():
     cfg = OmegaConf.load("configs/model/tri_system.yaml")
     resolved = resolve_architecture_config(cfg)
 
-    assert resolved.registry_name == "tri_system_joint_self_attn"
+    assert resolved.registry_name == "TriSystemJointSelfAttnArchitecture"
     assert resolved.params["mot_checkpoint_mixed_attn"] is True
 
     # The YAML is free to select any mode accepted by the driver.  This test

@@ -6,24 +6,30 @@ instantiating architectures from configuration.
 WAM architectures implement BaseWAMArchitecture (3-hook interface for
 video DiT integration).
 
-Canonical registry names (one per concrete architecture class):
-    dual_system_cross_attn  / DualSystemCrossAttnArchitecture
-    dual_system_self_attn   / DualSystemSelfAttnArchitecture
-    dual_system_idm         / DualSystemIDMArchitecture
-    single_system_vanilla / SingleSystemVanillaArchitecture
-    single_system_moe     / SingleSystemMoEArchitecture
-    tri_system_joint_self_attn / TriSystemJointSelfAttnArchitecture
+Registry keys ARE the class names (one per concrete architecture class), so a
+key can never drift away from the class it builds:
+    DualSystemCrossAttnArchitecture
+    DualSystemSelfAttnArchitecture
+    DualSystemIDMArchitecture
+    SingleSystemVanillaArchitecture
+    SingleSystemMoEArchitecture
+    TriSystemJointSelfAttnArchitecture
+    VLASystemArchitecture
+
+``framework`` / ``variant`` stay the config-facing selector: yaml never spells a
+registry key, ``resolve_architecture_config`` maps ``(framework, variant)`` onto
+one.
 
 Usage:
     @register_architecture(
-        "dual_system_cross_attn",
+        "DualSystemCrossAttnArchitecture",
         framework="dual_system",
         variant="joint_cross_attn",
     )
     class DualSystemCrossAttnArchitecture(BaseWAMArchitecture):
         ...
 
-    arch = build_architecture("dual_system_cross_attn", cfg)
+    arch = build_architecture("DualSystemCrossAttnArchitecture", cfg)
 """
 
 from copy import deepcopy
@@ -184,12 +190,12 @@ def register_architecture(
     """Decorator to register a WAM architecture class.
 
     Args:
-        name: Canonical registry key (e.g. ``"dual_system_cross_attn"``).
+        name: Canonical registry key (e.g. ``"DualSystemCrossAttnArchitecture"``).
         status: ``"supported"`` or ``"experimental"``.
         note: Human-readable note.
         framework: Architecture family (e.g. ``"dual_system"``).
         variant: Variant within the family (e.g. ``"joint_cross_attn"``);
-            a sequence claims several (e.g. vla_system owning
+            a sequence claims several (e.g. ``VLASystemArchitecture`` owning
             ``system`` plus the ``oftp``/``pi``/``groot`` aliases).
         options_from_cfg: Optional callable ``(cfg) -> dict`` that extracts
             architecture-specific options from the build config.
@@ -241,7 +247,7 @@ def build_architecture(name: str, cfg=None, *, allow_experimental: bool = False)
     Instantiate a registered WAM architecture by registry key.
 
     Parameters:
-        name (str): Registry key of the architecture (e.g., "dual_system_cross_attn").
+        name (str): Registry key of the architecture (e.g., "DualSystemCrossAttnArchitecture").
         cfg: Configuration object passed to the architecture constructor.
             The architecture creates its own ``video_backbone`` internally
             from ``cfg.video_backbone.name`` via the video backbone registry.

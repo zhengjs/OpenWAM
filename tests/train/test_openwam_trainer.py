@@ -394,7 +394,7 @@ def test_resolve_architecture_config_merges_action_backbone_fields():
     )
     resolved = resolve_architecture_config(model_cfg, video_dim=64, num_dit_layers=12)
 
-    assert resolved.registry_name == "dual_system_cross_attn"
+    assert resolved.registry_name == "DualSystemCrossAttnArchitecture"
     assert resolved.params["dim"] == 64
     assert resolved.params["ffn_dim"] == 128
     assert resolved.params["num_heads"] == 2
@@ -686,13 +686,13 @@ def test_architecture_variant_strings_for_sampler_guard():
     import openwam.model.architectures  # noqa: F401  (run every @register_architecture)
     from openwam.model.architectures.registry import normalize_architecture_spec
 
-    assert normalize_architecture_spec("dual_system_self_attn").variant == "joint_self_attn"
-    assert normalize_architecture_spec("tri_system_joint_self_attn").variant == "joint_self_attn"
+    assert normalize_architecture_spec("DualSystemSelfAttnArchitecture").variant == "joint_self_attn"
+    assert normalize_architecture_spec("TriSystemJointSelfAttnArchitecture").variant == "joint_self_attn"
     for name in (
-        "dual_system_cross_attn",
-        "dual_system_idm",
-        "single_system_vanilla",
-        "single_system_moe",
+        "DualSystemCrossAttnArchitecture",
+        "DualSystemIDMArchitecture",
+        "SingleSystemVanillaArchitecture",
+        "SingleSystemMoEArchitecture",
     ):
         assert normalize_architecture_spec(name).variant != "joint_self_attn"
 

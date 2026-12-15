@@ -93,7 +93,7 @@ def _build(**extra):
     from openwam.model import build_architecture
 
     torch.manual_seed(42)
-    arch = build_architecture("vla_system", _cfg(**extra))
+    arch = build_architecture("VLASystemArchitecture", _cfg(**extra))
     arch._device = torch.device("cpu")
     arch._dtype = torch.float32
     return arch

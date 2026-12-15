@@ -1,13 +1,13 @@
 """VLASystem variant behavior pins (spec_zh.md §6.3 / P3 acceptance).
 
 The per-variant subclasses (``vla_qwen_oft/pi/groot``) were deleted after
-the loss reproduction gate proved ``vla_system`` bit-identical to them
+the loss reproduction gate proved ``VLASystemArchitecture`` bit-identical to them
 (git 4412820, 2026-11-16). What remains to pin:
 
 1. **Seeded-loss PIN per variant** — exact float values under the stub VLM;
    any conditioning/head regression moves them.
 2. Registry ownership: every ``(framework=vla, variant)`` key resolves to
-   ``vla_system`` — the only entry point for the family.
+   ``VLASystemArchitecture`` — the only entry point for the family.
 3. Explicit ``connector`` override changes conditioning without new code.
 """
 
@@ -125,7 +125,7 @@ def _loss_of(variant: str) -> torch.Tensor:
     from openwam.model import build_architecture
 
     torch.manual_seed(42)
-    arch = build_architecture("vla_system", _cfg(variant))
+    arch = build_architecture("VLASystemArchitecture", _cfg(variant))
     arch._device = torch.device("cpu")
     arch._dtype = torch.float32
     inputs = arch.prepare_inputs(collate_training_batch(_batch()))
@@ -138,7 +138,7 @@ def test_variant_loss_matches_pin(stub_vlm, variant):
     assert loss.item() == pytest.approx(_PINNED_LOSSES[variant], rel=1e-6, abs=1e-6)
 
 
-def test_registry_variants_all_resolve_to_vla_system():
+def test_registry_variants_all_resolve_to_vla_system_architecture():
     from types import SimpleNamespace
 
     from openwam.model import resolve_architecture_config
@@ -149,7 +149,7 @@ def test_registry_variants_all_resolve_to_vla_system():
             action_backbone=None, video_backbone=None,
             vlm_backbone={"name": "qwen3_vl_vla"},
         )
-        assert resolve_architecture_config(cfg).registry_name == "vla_system"
+        assert resolve_architecture_config(cfg).registry_name == "VLASystemArchitecture"
 
 
 def test_connector_override_changes_conditioning(stub_vlm):
@@ -159,6 +159,6 @@ def test_connector_override_changes_conditioning(stub_vlm):
 
     cfg = _cfg("groot")
     cfg["connector"] = "layerwise_hidden"  # override the groot preset
-    arch = build_architecture("vla_system", cfg)
+    arch = build_architecture("VLASystemArchitecture", cfg)
     assert type(arch.connector).__name__ == "LayerwiseHiddenConnector"
     assert arch.connector.num_layers == NUM_VL_LAYERS  # VLM-aligned at build

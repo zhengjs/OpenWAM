@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 
 @register_architecture(
-    "dual_system_self_attn",
+    "DualSystemSelfAttnArchitecture",
     status="supported",
     note="DualSystem joint self-attention: MoT-style mixed attention at every layer.",
     framework="dual_system",

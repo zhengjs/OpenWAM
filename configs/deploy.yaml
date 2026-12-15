@@ -34,10 +34,10 @@ optimization:
     enabled: true             # true enables architecture-specific compile fast paths
     self_attn:
       torch_mode: default
-      dynamic: false           # Fixed-shape MoT-loop compile for dual_system_self_attn
+      dynamic: false           # Fixed-shape MoT-loop compile for DualSystemSelfAttnArchitecture
     cross_attn:
       torch_mode: default
-      dynamic: false           # Action-side fast path for dual_system_cross_attn
+      dynamic: false           # Action-side fast path for DualSystemCrossAttnArchitecture
     idm:
       torch_mode: reduce-overhead
       dynamic: false           # Fixed-shape IDM video/action fast paths
@@ -47,7 +47,7 @@ optimization:
         enabled: true
     tri_system:
       torch_mode: reduce-overhead
-      dynamic: false           # Fixed-shape trimodal MoT-loop compile for tri_system_joint_self_attn
+      dynamic: false           # Fixed-shape trimodal MoT-loop compile for TriSystemJointSelfAttnArchitecture
 
   prompt_embed_cache:
     enabled: true             # false = skip prompt -> text embedding caching entirely

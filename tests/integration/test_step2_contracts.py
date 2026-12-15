@@ -160,7 +160,7 @@ class _SinglePassStubVLM(VlmBackbone):
 
 
 @pytest.mark.parametrize("layout", ["standard_tensor", "qwen_vl_patch"])
-def test_vla_system_native_driving_layouts_and_4method_contract(monkeypatch, layout):
+def test_vla_system_architecture_native_driving_layouts_and_4method_contract(monkeypatch, layout):
     from openwam.model import build_architecture
 
     stub = _SinglePassStubVLM()
@@ -177,7 +177,7 @@ def test_vla_system_native_driving_layouts_and_4method_contract(monkeypatch, lay
         "action_head": {"action_dim": 3, "action_horizon": 4, "state_dim": 5, "num_inference_timesteps": 2},
         "vlm_backbone": {"name": "qwen3_vl_vla", "checkpoint_path": "/dummy"},
     }
-    arch = build_architecture("vla_system", cfg)
+    arch = build_architecture("VLASystemArchitecture", cfg)
     arch._device = torch.device("cpu")
     arch._dtype = torch.float32
 
@@ -240,7 +240,7 @@ def test_vla_connector_override_dispatches_on_instantiated_head(monkeypatch):
         "action_head": {"action_dim": 3, "action_horizon": 4, "state_dim": 0},
         "vlm_backbone": {"name": "qwen3_vl_vla", "checkpoint_path": "/dummy"},
     }
-    arch = build_architecture("vla_system", cfg)
+    arch = build_architecture("VLASystemArchitecture", cfg)
     arch._device = torch.device("cpu")
     arch._dtype = torch.float32
     cond = ConnectorOutput(condition_tokens=[torch.zeros(2, 5, 64)], condition_mask=torch.ones(2, 5, dtype=torch.bool))
@@ -260,7 +260,7 @@ def test_trainable_vlm_checkpoint_saves_vlm_dir(tmp_path, monkeypatch):
         lambda name, **kwargs: stub,
     )
     arch = build_architecture(
-        "vla_system",
+        "VLASystemArchitecture",
         {
             "framework": "vla",
             "variant": "groot",

@@ -30,7 +30,7 @@ from openwam.model.video_backbone.wan.shared.core.gradient.gradient_checkpoint i
 
 
 @register_architecture(
-    "single_system_moe",
+    "SingleSystemMoEArchitecture",
     status="supported",
     note="SingleSystem MoE: action tokens share the video DiT with expert FFN at configured layers.",
     framework="single_system",

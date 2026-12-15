@@ -383,7 +383,7 @@ class IDMMoTDriver(DualSystemMoTDriver):
 
 
 @register_architecture(
-    "dual_system_idm",
+    "DualSystemIDMArchitecture",
     status="supported",
     note="DualSystem IDM: two-stage denoising — video first, then action with frozen video KV.",
     framework="dual_system",

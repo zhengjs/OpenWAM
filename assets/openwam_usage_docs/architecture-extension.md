@@ -36,13 +36,13 @@ flux2_vae
 # VLM backbone
 qwen3_vl_2b
 
-# Architecture
-single_system_vanilla
-single_system_moe
-dual_system_cross_attn
-dual_system_self_attn
-dual_system_idm
-tri_system_joint_self_attn
+# Architecture (registry keys are the class names)
+SingleSystemVanillaArchitecture
+SingleSystemMoEArchitecture
+DualSystemCrossAttnArchitecture
+DualSystemSelfAttnArchitecture
+DualSystemIDMArchitecture
+TriSystemJointSelfAttnArchitecture
 ~~~
 
 Architecture keys are resolved from `architecture.framework` and `architecture.variant`. A new registration should declare its current support status and fail clearly when a required capability is unavailable.

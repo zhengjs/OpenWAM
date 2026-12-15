@@ -27,7 +27,7 @@ def _make_dual_system(variant="joint_cross_attn", detach_bridge=True, dim=64, vi
         "bridge_layers": (0, 2),
     }
     return build_architecture(
-        "dual_system_cross_attn" if variant == "joint_cross_attn" else "dual_system_self_attn", cfg
+        "DualSystemCrossAttnArchitecture" if variant == "joint_cross_attn" else "DualSystemSelfAttnArchitecture", cfg
     )
 
 
@@ -73,7 +73,7 @@ def test_dual_system_joint_self_attn_flow():
     assert pred.shape == (B, T_action, 7)
 
 
-def test_dual_system_self_attn_has_mot_driver():
+def test_dual_system_self_attn_architecture_has_mot_driver():
     """DualSystemSelfAttn must construct a DualSystemMoTDriver when wired with a video backbone."""
     # The __init__ short-circuits when video_backbone is None, so this just checks
     # the attribute is present on the architecture (MoT driver itself is exercised
@@ -83,7 +83,7 @@ def test_dual_system_self_attn_has_mot_driver():
     assert hasattr(arch, "_mot_driver")
 
 
-def test_single_system_moe_flow():
+def test_single_system_moe_architecture_flow():
     """SingleSystem MoE: encode → apply_expert at each expert layer → decode."""
     from openwam.model import build_architecture
 
@@ -95,7 +95,7 @@ def test_single_system_moe_flow():
         "expert_ffn_dim": 128,
         "bridge_layers": (0, 2),
     }
-    arch = build_architecture("single_system_moe", cfg)
+    arch = build_architecture("SingleSystemMoEArchitecture", cfg)
     ab = arch.action_backbone
 
     B, T_action = 2, 5
@@ -117,7 +117,7 @@ def test_single_system_flow():
     from openwam.model import build_architecture
 
     cfg = {"action_dim": 7, "video_dim": 64, "num_action_tokens": 5}
-    arch = build_architecture("single_system_vanilla", cfg)
+    arch = build_architecture("SingleSystemVanillaArchitecture", cfg)
     ab = arch.action_backbone
 
     B, T_action = 2, 5
@@ -185,8 +185,8 @@ def test_all_architectures_registered():
     from openwam.model import list_supported_architectures
 
     supported = list_supported_architectures()
-    assert "dual_system_cross_attn" in supported
-    assert "dual_system_self_attn" in supported
-    assert "dual_system_idm" in supported
-    assert "single_system_vanilla" in supported
-    assert "single_system_moe" in supported
+    assert "DualSystemCrossAttnArchitecture" in supported
+    assert "DualSystemSelfAttnArchitecture" in supported
+    assert "DualSystemIDMArchitecture" in supported
+    assert "SingleSystemVanillaArchitecture" in supported
+    assert "SingleSystemMoEArchitecture" in supported

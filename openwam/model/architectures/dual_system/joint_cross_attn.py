@@ -33,7 +33,7 @@ def _cross_attn_options(cfg) -> dict:
 
 
 @register_architecture(
-    "dual_system_cross_attn",
+    "DualSystemCrossAttnArchitecture",
     status="supported",
     note="DualSystem joint cross-attention: bridge-collection plan with separate ActionDiT.",
     framework="dual_system",

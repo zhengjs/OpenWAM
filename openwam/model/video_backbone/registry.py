@@ -4,6 +4,9 @@ Decorator-based registration, mirroring ``openwam/model/architectures/registry.p
 architectures. A backbone class registers under one or more names (a Wan
 backbone class backs several checkpoint variants); ``build_video_backbone``
 is the factory used by ``BaseWAMArchitecture`` for both training and deploy.
+
+The built-ins register in ``_register_builtins`` at the bottom of this module;
+the package ``__init__`` only re-exports the public surface.
 """
 
 from __future__ import annotations
@@ -98,3 +101,26 @@ def build_video_backbone(
     if text_dim is not None:
         return cls.from_pretrained(cfg, text_dim=int(text_dim))
     return cls.from_pretrained(cfg)
+
+
+def _register_builtins() -> None:
+    """Register the built-in video backbones.
+
+    The imports stay local so an implementation module only needs ``base`` —
+    no dependency on this registry, hence no import cycle. Importing the
+    Cosmos modules is CPU-only-CI safe: their heavy imports (``cosmos_predict2``
+    / the vendored transformer pulling ``diffusers``) are deferred to
+    ``from_pretrained``.
+    """
+    from openwam.model.video_backbone.cosmos3_backbone import Cosmos3EdgeVideoBackbone
+    from openwam.model.video_backbone.cosmos_predict25_backbone import CosmosPredict25VideoBackbone
+    from openwam.model.video_backbone.wan_backbone import Wan21, Wan22Ti2v
+
+    register_video_backbone("wan22_ti2v_5b")(Wan22Ti2v)
+    register_video_backbone("wan21_vace_1_3b")(Wan21)
+    register_video_backbone("wan21_i2v_14b_480p")(Wan21)
+    register_video_backbone("cosmos_predict25_2b")(CosmosPredict25VideoBackbone)
+    register_video_backbone("cosmos3_edge")(Cosmos3EdgeVideoBackbone)
+
+
+_register_builtins()
