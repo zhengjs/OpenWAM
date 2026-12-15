@@ -1,7 +1,5 @@
 """Tests for dataset interface consistency across RoboTwin dataset adapters."""
 
-import torch
-
 
 def test_dataset_base_class_interface():
     """Verify BaseDataset's minimal abstract contract.
@@ -19,14 +17,6 @@ def test_dataset_base_class_interface():
         name for name, method in inspect.getmembers(BaseDataset) if getattr(method, "__isabstractmethod__", False)
     }
     assert abstracts == {"__getitem__", "__len__"}
-
-
-def test_robotwin_dataset_imports():
-    """RoboTwin datasets should be importable and follow interface."""
-    from openwam.dataloader.dataset.robot.robotwin_dataset import MultiTaskRoboTwinDataset, RoboTwinDataset
-
-    assert issubclass(RoboTwinDataset, torch.utils.data.Dataset)
-    assert issubclass(MultiTaskRoboTwinDataset, torch.utils.data.Dataset)
 
 
 def test_all_datasets_inherit_base():

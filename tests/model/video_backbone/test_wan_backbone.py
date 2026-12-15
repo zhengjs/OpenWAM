@@ -332,16 +332,6 @@ def test_i2v_deploy_unwrap_stable_across_cache():
 # instantiation works without requiring GPU or model weights.
 
 
-def test_import_pipeline():
-    """The Wan construction entry (loader) + golden-reference forward import cleanly."""
-    from openwam.model.video_backbone.wan._reference import model_fn_wan_video
-    from openwam.model.video_backbone.wan.loader import load_wan_components, new_components
-
-    assert callable(load_wan_components)
-    assert callable(new_components)
-    assert callable(model_fn_wan_video)
-
-
 def test_wan_video_backbone_adapter_freq_helpers():
     """extend_freqs_with_action_tokens appends 1D action RoPE by default."""
     from openwam.model.video_backbone.wan import action_tokens

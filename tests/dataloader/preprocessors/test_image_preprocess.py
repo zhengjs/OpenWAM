@@ -54,8 +54,7 @@ def test_undistort_without_intrinsics_is_skipped():
 
 
 def test_undistort_with_identity_intrinsics_is_identity():
-    cv2 = pytest.importorskip("cv2")
-    assert cv2 is not None
+    pytest.importorskip("cv2")
     proc = ImagePreprocessProcessor(undistort=True)
     frames = _frames(t=1, h=16, w=16)
     calib = {"cameras": {"cam_front": {"intrinsics": [[16.0, 0.0, 8.0], [0.0, 16.0, 8.0], [0.0, 0.0, 1.0]]}}}

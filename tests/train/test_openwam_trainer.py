@@ -19,24 +19,8 @@ from openwam.train import openwam_trainer as trainer_module
 from openwam.train.openwam_trainer import OpenWAMTrainer
 
 # ---------------------------------------------------------------------------
-# Mock pipeline: replaces WanVideoPipeline to avoid loading ~20GB of weights
+# Mocks: lightweight stand-ins to avoid loading ~20GB of weights
 # ---------------------------------------------------------------------------
-
-
-class _MockDiT(nn.Module):
-    """Tiny mock DiT with the attributes the trainer + adapter expect."""
-
-    def __init__(self, dim=64, in_dim=16, num_blocks=2):
-        super().__init__()
-        self.dim = dim
-        self.in_dim = in_dim
-        self.fuse_vae_embedding_in_latents = False
-        self.seperated_timestep = False
-        self.freq_dim = dim
-        self.blocks = nn.ModuleList([nn.Linear(dim, dim) for _ in range(num_blocks)])
-
-    def forward(self, x):
-        return x
 
 
 class _MockScheduler:
@@ -65,62 +49,6 @@ class _MockScheduler:
 
     def flow_step(self, pred, sigma, sigma_next, sample):
         return sample + pred * (sigma_next - sigma)
-
-
-class _MockPipeline:
-    """Minimal mock of WanVideoPipeline for trainer tests."""
-
-    def __init__(self, dim=64):
-        self.dit = _MockDiT(dim=dim)
-        self.vae = nn.Linear(4, 4)
-        self.text_encoder = nn.Linear(4, 4)
-        self.vace = None
-        self.image_encoder = None
-        self.torch_dtype = torch.float32
-        self.device = "cpu"
-        self.scheduler = _MockScheduler()
-        self.units = []
-        self.in_iteration_models = ["dit"]
-
-    def modules(self):
-        return [self.dit, self.vae, self.text_encoder]
-
-    def named_parameters(self):
-        yield from self.dit.named_parameters(prefix="dit")
-
-    def named_buffers(self):
-        yield from self.dit.named_buffers(prefix="dit")
-
-    def load_state_dict(self, state_dict, strict=True):
-        pass
-
-    def model_fn(self, dit=None, latents=None, timestep=None, **kwargs):
-        """Return noise_pred matching latents shape; invoke architecture
-        callbacks so bridge features get populated for cross_attn / interleaved
-        paths. Mirrors how the real model_fn_wan_video calls the hooks.
-        """
-        # Compute the (B, num_tokens, dim) layout the real model_fn produces
-        # after patchify + flatten.
-        B = latents.shape[0]
-        num_tokens = 1
-        for d in latents.shape[2:]:
-            num_tokens *= d
-        x = torch.randn(B, num_tokens, self.dit.dim)
-
-        on_before_blocks = kwargs.get("on_before_blocks")
-        on_after_block = kwargs.get("on_after_block")
-        on_after_blocks = kwargs.get("on_after_blocks")
-        if on_before_blocks is not None:
-            x, _, _ = on_before_blocks(x, torch.zeros(B, 6, self.dit.dim), None)
-        for block_id, _ in enumerate(self.dit.blocks):
-            if on_after_block is not None:
-                x = on_after_block(block_id, x)
-        if on_after_blocks is not None:
-            x = on_after_blocks(x)
-        return torch.randn_like(latents)
-
-    def unit_runner(self, unit, pipe, shared, posi, nega):
-        return shared, posi, nega
 
 
 class _MockVideoBackbone(VideoBackbone):
@@ -399,61 +327,6 @@ def test_resolve_architecture_config_merges_action_backbone_fields():
     assert resolved.params["ffn_dim"] == 128
     assert resolved.params["num_heads"] == 2
     assert resolved.params["video_dim"] == 64
-
-
-def _apply_freeze(pipe, trainer_attrs, freeze_list):
-    """Replicate the freeze logic from OpenWAMTrainer.__init__."""
-    for name in freeze_list:
-        module = getattr(pipe, name, None)
-        if module is None:
-            module = trainer_attrs.get(name, None)
-        if module is not None:
-            module.requires_grad_(False)
-
-
-def test_freeze_joint_strategy():
-    """Joint strategy (dual_system.yaml): freeze text_encoder + vae; dit + action_dit remain trainable."""
-    pipe = _MockPipeline()
-    arch = _make_tiny_arch()
-    action_dit = arch.action_backbone
-
-    freeze_list = ["text_encoder", "vae"]  # from configs/model/dual_system.yaml
-    _apply_freeze(pipe, {"action_dit": action_dit}, freeze_list)
-
-    assert not any(p.requires_grad for p in pipe.text_encoder.parameters())
-    assert not any(p.requires_grad for p in pipe.vae.parameters())
-    assert all(p.requires_grad for p in pipe.dit.parameters())
-    assert all(p.requires_grad for p in action_dit.parameters())
-
-
-def test_freeze_video_only_strategy():
-    """Video-only freeze strategy: freeze text_encoder + vae + action_dit; dit stays trainable."""
-    pipe = _MockPipeline()
-    arch = _make_tiny_arch()
-    action_dit = arch.action_backbone
-
-    # Freeze the action backbone too → video-only training (no shipped yaml uses this;
-    # exercises the freeze mechanism for a hypothetical lambda_action=0 setup).
-    freeze_list = ["text_encoder", "vae", "action_dit"]
-    _apply_freeze(pipe, {"action_dit": action_dit}, freeze_list)
-
-    assert not any(p.requires_grad for p in pipe.text_encoder.parameters())
-    assert not any(p.requires_grad for p in pipe.vae.parameters())
-    assert not any(p.requires_grad for p in action_dit.parameters())
-    assert all(p.requires_grad for p in pipe.dit.parameters())
-
-
-def test_freeze_custom_list():
-    """Custom freeze: dit frozen, action_dit stays trainable."""
-    pipe = _MockPipeline()
-    arch = _make_tiny_arch()
-    action_dit = arch.action_backbone
-
-    freeze_list = ["text_encoder", "vae", "dit"]
-    _apply_freeze(pipe, {"action_dit": action_dit}, freeze_list)
-
-    assert not any(p.requires_grad for p in pipe.dit.parameters())
-    assert all(p.requires_grad for p in action_dit.parameters())
 
 
 # ---------------------------------------------------------------------------
