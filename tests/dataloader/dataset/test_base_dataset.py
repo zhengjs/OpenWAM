@@ -23,7 +23,7 @@ def test_dataset_base_class_interface():
 
 def test_robotwin_dataset_imports():
     """RoboTwin datasets should be importable and follow interface."""
-    from openwam.dataloader import MultiTaskRoboTwinDataset, RoboTwinDataset
+    from openwam.dataloader.dataset.robot.robotwin_dataset import MultiTaskRoboTwinDataset, RoboTwinDataset
 
     assert issubclass(RoboTwinDataset, torch.utils.data.Dataset)
     assert issubclass(MultiTaskRoboTwinDataset, torch.utils.data.Dataset)
@@ -31,11 +31,11 @@ def test_robotwin_dataset_imports():
 
 def test_all_datasets_inherit_base():
     """All concrete datasets must inherit from BaseDataset."""
-    from openwam.dataloader import (
+    from openwam.dataloader.dataset import BaseDataset
+    from openwam.dataloader.dataset.robot.robotwin_dataset import (
         MultiTaskRoboTwinDataset,
         RoboTwinDataset,
     )
-    from openwam.dataloader.dataset import BaseDataset
 
     for cls in [RoboTwinDataset, MultiTaskRoboTwinDataset]:
         assert issubclass(cls, BaseDataset), f"{cls.__name__} missing BaseDataset"

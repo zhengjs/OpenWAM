@@ -15,7 +15,7 @@ import numpy as np
 import torch
 
 from openwam.contracts.data_contract import PipelineContext
-from openwam.dataloader.dataset import BaseDataset
+from openwam.dataloader.dataset.base_dataset import BaseDataset
 
 logger = logging.getLogger(__name__)
 

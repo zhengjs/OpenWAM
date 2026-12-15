@@ -8,5 +8,9 @@ Shared reader scaffolding (LeRobot v3) lives in ``dataloader/utils/``.
 """
 
 from openwam.dataloader.dataset.base_dataset import BaseDataset
+from openwam.dataloader.dataset.registry import build_dataset
 
-__all__ = ["BaseDataset"]
+__all__ = [
+    "BaseDataset",
+    "build_dataset",
+]

@@ -35,7 +35,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from openwam.dataloader.dataset import BaseDataset
+from openwam.dataloader.dataset.base_dataset import BaseDataset
 from openwam.dataloader.dataset.robot.robodojo_contract import (
     EEF20_DIM,
     GRIPPER_CONVENTION,

@@ -19,7 +19,7 @@ Usage:
 
 from typing import Dict, Type
 
-from openwam.dataloader.dataset import BaseDataset
+from openwam.dataloader.dataset.base_dataset import BaseDataset
 from openwam.dataloader.utils import get_cfg
 
 DATASET_REGISTRY: Dict[str, Type[BaseDataset]] = {}
