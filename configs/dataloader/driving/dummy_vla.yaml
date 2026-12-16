@@ -29,35 +29,34 @@ preprocessor_chain:
   chain:
     - name: VideoDecodeProcessor
       kwargs:
-        color_jitter: null
         lru_size: 4
         history_offsets: [-3, -6, -9]   # current frame + 3 history -> T=4 (changeable)
     - name: TopicSyncProcessor
       kwargs:
-        t_hist: 3
-        stride_us: 50000
         tolerance_us: null
         overflow: nearest
         rot6d_source: yaw_quat        # quat -> rot6d: D_state = 2 + 6 = 8
-    # P2 geometry: no-op here (the layout stage keeps the tier downscale below);
-    # undistort/crop stay available without touching the decode stage.
+    # P2 geometry + training-only jitter: owns the per-camera downscale (the
+    # layout stage never resizes); undistort/crop stay available without
+    # touching the decode stage.
     - name: ImagePreprocessProcessor
       kwargs:
         undistort: false
-    - name: MultiViewImageProcessor
-      kwargs:
-        mode: standard_tensor         # per-camera heterogeneous tensors (worker model-agnostic)
+        color_jitter: null
         # Model-input targets (multiples of patch_size * merge_size = 32), downscaled
         # from the native synthetic_clip.CAMERA_RESOLUTIONS while preserving the
         # front > side > rear hierarchy — keeps the CPU/GPU smoke fast.
         per_cam_resolution:
-          cam_front: [64, 128]
-          cam_front_tele: [64, 96]
-          cam_front_left: [64, 96]
-          cam_front_right: [64, 96]
-          cam_rear_left: [32, 64]
-          cam_rear_right: [32, 64]
+          cam_front: [128, 256]
+          cam_front_tele: [128, 224]
+          cam_front_left: [96, 128]
+          cam_front_right: [96, 128]
+          cam_rear_left: [64, 96]
+          cam_rear_right: [64, 96]
           cam_rear: [32, 64]
+    - name: MultiViewImageProcessor
+      kwargs:
+        mode: standard_tensor         # per-camera heterogeneous tensors (worker model-agnostic)
     - name: VisionGridProcessor      # P6: per-camera grid / post-merge token count
       kwargs:
         patch_size: 16

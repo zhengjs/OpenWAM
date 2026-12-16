@@ -26,7 +26,7 @@ class DatasetKey:
     COT_TEXT = "cot_text"                  # chain-of-thought target
     SCENE_TAGS = "scene_tags"              # filtering / stratification
     SAMPLE_WEIGHT = "sample_weight"        # BC sample weight (1.0 = plain)
-    CALIB = "calib"                        # {cam: intrinsics/extrinsics}
+    CALIB = "calib"                        # {"cameras": {cam: intrinsics/distortion/extrinsics}}
     VIDEO_MASK = "video_mask"              # [T_obs] frame validity
 
     # ── Dataset-seeded: optional Lance columns (present only on some indices) ──

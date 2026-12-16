@@ -9,12 +9,16 @@ the reader that owns them.
 
 from __future__ import annotations
 
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
+
 import numpy as np
 
 from openwam.dataloader.utils.eef import quat_wxyz_to_rot6d as shared_quat_wxyz_to_rot6d
 
 _QUATERNION_ATOL = 1e-6
 _ROT6D_DEGENERACY_EPS = 1e-8
+_SLERP_SIN_EPS = 1e-6
+INTERP_MODES = ("nearest", "linear")
 
 
 def _numeric_array(value, name: str) -> tuple[np.ndarray, np.dtype]:
@@ -317,18 +321,152 @@ def eef20_to_arms(
     return left_pose, left_gripper, right_pose, right_gripper
 
 
+# ------------------------------------------------- topic interpolation ----
+
+
+def slerp_wxyz(q0: np.ndarray, q1: np.ndarray, w: np.ndarray) -> np.ndarray:
+    """Spherical interpolation of wxyz quaternions ``[Q,4]`` at weights ``[Q]``."""
+    left = np.asarray(q0, dtype=np.float64)
+    right = np.asarray(q1, dtype=np.float64)
+    weight = np.asarray(w, dtype=np.float64).reshape(-1, 1)
+    left = left / np.linalg.norm(left, axis=-1, keepdims=True)
+    right = right / np.linalg.norm(right, axis=-1, keepdims=True)
+    dot = np.sum(left * right, axis=-1, keepdims=True)
+    right = np.where(dot < 0.0, -right, right)  # shortest arc
+    theta = np.arccos(np.clip(np.abs(dot), 0.0, 1.0))
+    sin_theta = np.sin(theta)
+    degenerate = sin_theta < _SLERP_SIN_EPS
+    safe_sin = np.where(degenerate, 1.0, sin_theta)
+    blended = (
+        np.sin((1.0 - weight) * theta) / safe_sin * left
+        + np.sin(weight * theta) / safe_sin * right
+    )
+    out = np.where(degenerate, left * (1.0 - weight) + right * weight, blended)
+    return out / np.linalg.norm(out, axis=-1, keepdims=True)
+
+
+def project_to_so3(matrix: np.ndarray) -> np.ndarray:
+    """Project ``[..., 3, 3]`` matrices onto SO(3) (SVD, det +1)."""
+    array = np.asarray(matrix, dtype=np.float64)
+    left, _, right = np.linalg.svd(array)
+    sign = np.ones(array.shape[:-1], dtype=np.float64)
+    sign[..., -1] = np.where(np.linalg.det(left @ right) < 0.0, -1.0, 1.0)
+    return (left * sign[..., None, :]) @ right
+
+
+def _interp_quat_xyzw(lo: np.ndarray, hi: np.ndarray, w: np.ndarray) -> np.ndarray:
+    wxyz = slerp_wxyz(lo[:, [3, 0, 1, 2]], hi[:, [3, 0, 1, 2]], w)
+    return wxyz[:, [1, 2, 3, 0]]
+
+
+def _interp_rotmat(lo: np.ndarray, hi: np.ndarray, w: np.ndarray) -> np.ndarray:
+    weight = np.asarray(w, dtype=np.float64).reshape(-1, 1)
+    blended = lo * (1.0 - weight) + hi * weight
+    return project_to_so3(blended.reshape(-1, 3, 3)).reshape(-1, 9)
+
+
+def _interp_pose_matrix(lo: np.ndarray, hi: np.ndarray, w: np.ndarray) -> np.ndarray:
+    weight = np.asarray(w, dtype=np.float64).reshape(-1, 1)
+    blended = (lo * (1.0 - weight) + hi * weight).reshape(-1, 4, 4)
+    blended[:, :3, :3] = project_to_so3(blended[:, :3, :3])
+    blended[:, 3, :] = (0.0, 0.0, 0.0, 1.0)
+    return blended.reshape(-1, 16)
+
+
+#: format name -> (expected column width, ``(lo, hi, w) -> [Q, width]``).
+#: Adding a rotation format means adding one function plus one row here.
+ROTATION_INTERPOLATORS: Dict[str, Tuple[int, Callable]] = {
+    "quat_wxyz": (4, slerp_wxyz),
+    "quat_xyzw": (4, _interp_quat_xyzw),
+    "rotmat": (9, _interp_rotmat),
+    "pose_matrix": (16, _interp_pose_matrix),
+}
+
+
+def resolve_rotation_blocks(
+    state_cols: Sequence[str],
+    widths: Sequence[int],
+    rotation_columns: Optional[Dict[str, str]] = None,
+) -> List[Tuple[slice, Callable]]:
+    """Map ``{column: format}`` onto ``(column slice, interpolator)`` pairs."""
+    columns = list(state_cols)
+    blocks: List[Tuple[slice, Callable]] = []
+    for name, fmt in (rotation_columns or {}).items():
+        if fmt not in ROTATION_INTERPOLATORS:
+            raise ValueError(
+                f"unknown rotation format {fmt!r} for column {name!r}; "
+                f"expected one of {sorted(ROTATION_INTERPOLATORS)}"
+            )
+        if name not in columns:
+            raise ValueError(f"rotation column {name!r} not in topic columns {columns}")
+        index = columns.index(name)
+        start = int(sum(widths[:index]))
+        width = int(widths[index])
+        expected, interpolator = ROTATION_INTERPOLATORS[fmt]
+        if width != expected:
+            raise ValueError(
+                f"rotation column {name!r} ({fmt}) expects width {expected}, got {width}"
+            )
+        blocks.append((slice(start, start + width), interpolator))
+    return blocks
+
+
+def interpolate_rows(
+    times_ns: np.ndarray,
+    query_ns: np.ndarray,
+    values: np.ndarray,
+    *,
+    interp: str = "nearest",
+    rot_blocks: Sequence[Tuple[slice, Callable]] = (),
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Sample ``values`` (rows sorted by ``times_ns``) at ``query_ns``.
+
+    ``nearest`` snaps every column to the closer row; ``linear`` blends plain
+    columns and hands each ``rot_blocks`` slice to its rotation interpolator.
+    Returns ``(rows [Q, D], dist_ns [Q])`` — ``dist_ns`` is each query's distance
+    to its closer bounding table row (what a tolerance gate needs).
+    """
+    if interp not in INTERP_MODES:
+        raise ValueError(f"unknown interp={interp!r}; expected {INTERP_MODES}")
+    times = np.asarray(times_ns, dtype=np.int64)
+    query = np.asarray(query_ns, dtype=np.int64).reshape(-1)
+    table = np.asarray(values, dtype=np.float32)
+    lo = np.clip(np.searchsorted(times, query, side="right") - 1, 0, len(times) - 1)
+    hi = np.clip(lo + 1, 0, len(times) - 1)
+    if interp == "nearest":
+        weight = (np.abs(query - times[lo]) > np.abs(times[hi] - query)).astype(np.float64)
+    else:
+        t_lo, t_hi = times[lo], times[hi]
+        denom = np.where(t_hi > t_lo, t_hi - t_lo, 1)
+        weight = np.clip((query - t_lo) / denom, 0.0, 1.0)
+    out = (table[lo] * (1.0 - weight[:, None]) + table[hi] * weight[:, None]).astype(np.float32)
+    if interp == "linear":
+        for block, interpolator in rot_blocks:
+            lo_block = table[lo][:, block].astype(np.float64)
+            hi_block = table[hi][:, block].astype(np.float64)
+            out[:, block] = interpolator(lo_block, hi_block, weight).astype(np.float32)
+    dist = np.minimum(np.abs(query - times[lo]), np.abs(times[hi] - query))
+    return out, dist
+
+
 # Descriptive aliases for call sites that prefer explicit "pose" naming.
 world_pose_to_robot_base = env_relative_world_to_robot_base
 robot_base_pose_to_world = robot_base_to_env_relative_world
 
 
 __all__ = [
+    "INTERP_MODES",
+    "ROTATION_INTERPOLATORS",
     "arms_to_eef20",
     "eef20_to_arms",
     "env_relative_world_to_robot_base",
+    "interpolate_rows",
+    "project_to_so3",
     "quat_wxyz_to_rot6d",
+    "resolve_rotation_blocks",
     "robot_base_pose_to_world",
     "robot_base_to_env_relative_world",
     "rot6d_to_quat_wxyz",
+    "slerp_wxyz",
     "world_pose_to_robot_base",
 ]

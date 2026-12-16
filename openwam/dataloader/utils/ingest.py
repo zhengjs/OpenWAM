@@ -133,14 +133,6 @@ def finalize_stats(acc: dict, dim: int) -> dict:
     return out
 
 
-def _interp_rows(ts: np.ndarray, values: np.ndarray, query_ns: int) -> np.ndarray:
-    """Linear interpolation row at ``query_ns`` (clamped to the table range)."""
-    i = int(np.clip(np.searchsorted(ts, query_ns, side="right") - 1, 0, len(ts) - 1))
-    j = min(i + 1, len(ts) - 1)
-    w = 0.0 if ts[j] == ts[i] else (query_ns - ts[i]) / (ts[j] - ts[i])
-    return values[i] * (1.0 - w) + values[j] * w
-
-
 # ------------------------------------------------------------------ index ----
 
 
@@ -156,11 +148,20 @@ def build_driving_index(
     dt_pred_us: int = 100_000,
     frame_tol_us: int = 10_000,
     rot6d_source: Optional[str] = None,
+    interp: str = "nearest",
+    rotation_columns: Optional[Dict[str, str]] = None,
     scene_tags: Optional[Sequence[str]] = None,
     stats_mode: str = "q99",
     write_lance: bool = True,
 ) -> Dict:
     """Build the Track B Lance index + ``dataset_statistics.json`` over a storage root.
+
+    Walks every ``<storage_root>/raw_clips/<clip_id>/``: lays the anchor grid on the
+    reference camera's PTS timeline, matches each camera's nearest MP4 frame to it,
+    and per anchor samples the ego state (same rules as the runtime ``topic_sync``),
+    folds the navigation instruction in force and projects the future ego-rig
+    trajectory. Anchors become one Lance row each and their values are aggregated
+    into ``dataset_statistics.json``.
 
     Args:
         storage_root: directory containing ``raw_clips/<clip_id>/``.
@@ -177,25 +178,42 @@ def build_driving_index(
         frame_tol_us: per-camera anchor→frame matching tolerance.
         rot6d_source: ego_motion quaternion column converted to rot6d for the
             stats layout (must match the runtime ``topic_sync.rot6d_source``).
+        interp: ``nearest`` | ``linear`` sampling of the ego state (must match
+            the runtime ``topic_sync.interp``).
+        rotation_columns: ``{column: format}`` rotation columns, formats from
+            ``poses.ROTATION_INTERPOLATORS``; ``rot6d_source`` implies
+            ``quat_wxyz`` when not declared here.
         scene_tags: tags stamped on every row.
         stats_mode: ``q99`` | ``min_max`` | ``mean_std``.
         write_lance: when False, run steps 1-4 and skip the ``lance`` write
             (host has no lance package); stats are still written.
 
     Returns:
-        ``{"rows", "stats", "stats_path", "lance_uri"}`` (``lance_uri`` is None
-        when ``write_lance`` is False).
+        ``{"rows", "stats", "stats_path", "lance_uri"}`` — the index rows (one per
+        anchor), the stats dict, where it was written, and the index path
+        (``lance_uri`` is None when ``write_lance`` is False).
     """
     import pyarrow as pa
     import pyarrow.parquet as pq
 
     from openwam.dataloader.utils.clip_reader import ClipHandle
-    from openwam.dataloader.utils.poses import quat_wxyz_to_rot6d
+    from openwam.dataloader.utils.poses import (
+        INTERP_MODES,
+        interpolate_rows,
+        quat_wxyz_to_rot6d,
+        resolve_rotation_blocks,
+    )
 
+    # --- setup: validate, resolve rotation columns, convert us -> ns -----------
     root = Path(storage_root)
     cams = list(cams)
     if not cams:
         raise ValueError("build_driving_index: cams must be a non-empty sequence")
+    if interp not in INTERP_MODES:
+        raise ValueError(f"build_driving_index: unknown interp={interp!r}; expected {INTERP_MODES}")
+    rot_columns = dict(rotation_columns or {})
+    if rot6d_source:
+        rot_columns.setdefault(rot6d_source, "quat_wxyz")
     tags = list(scene_tags or [])
     anchor_start_ns = int(anchor_start_us) * 1000
     stride_ns = int(anchor_stride_us) * 1000
@@ -206,6 +224,7 @@ def build_driving_index(
     traj_acc: dict = {}
     d_state = 0
     for clip_dir in sorted((root / "raw_clips").iterdir()):
+        # --- per clip: anchors from the reference camera's PTS timeline ---------
         if not (clip_dir / "cams").is_dir():
             continue
         handle = ClipHandle(str(clip_dir))
@@ -218,6 +237,7 @@ def build_driving_index(
             logger.warning("[ingest] %s: no anchors in [%s, %s]ns", clip_dir.name, t0 + anchor_start_ns, t1)
             continue
 
+        # --- nearest MP4 frame per camera; skip the clip on a tolerance miss ----
         offsets_by_cam = {}
         skip = False
         for cam in cams:
@@ -231,6 +251,7 @@ def build_driving_index(
         if skip:
             continue
 
+        # --- ego_motion: time-sorted state table + rotation column blocks -------
         table = handle.ego_motion
         ts = np.asarray(table.column("timestamp_ns").to_pylist(), dtype=np.int64)
         order = np.argsort(ts)
@@ -244,23 +265,34 @@ def build_driving_index(
             widths.append(arr.shape[1])
             col_blocks.append(arr)
         state = np.concatenate(col_blocks, axis=1)
+        rot_blocks = resolve_rotation_blocks(state_cols, widths, rot_columns)
+        rot_slice = None
         if rot6d_source:
             k = state_cols.index(rot6d_source)
             start = sum(widths[:k])
-            state = np.concatenate(
-                [state[:, :start], quat_wxyz_to_rot6d(state[:, start : start + widths[k]]),
-                 state[:, start + widths[k] :]], axis=1)
-        d_state = state.shape[1]
+            rot_slice = slice(start, start + widths[k])
+        d_state = sum(widths)
+        if rot_slice is not None:
+            d_state += 6 - (rot_slice.stop - rot_slice.start)
 
+        # --- optional topics (absent file -> degraded row) ----------------------
         nav_table = pq.read_table(clip_dir / "topics" / "navigation.parquet") if (
             clip_dir / "topics" / "navigation.parquet").is_file() else None
         loc_table = pq.read_table(clip_dir / "topics" / "localization.parquet") if (
             clip_dir / "topics" / "localization.parquet").is_file() else None
 
         for ai, anchor_ns in enumerate(anchors):
-            ego_at = _interp_rows(ts, state, int(anchor_ns) - (t_hist - 1) * stride_ns)
+            # --- ego state at the anchor, same sampling rules as topic_sync -----
+            query = np.array([int(anchor_ns) - (t_hist - 1) * stride_ns], dtype=np.int64)
+            ego_rows, _ = interpolate_rows(ts, query, state, interp=interp, rot_blocks=rot_blocks)
+            ego_at = ego_rows[0]
+            if rot_slice is not None:
+                ego_at = np.concatenate([ego_at[: rot_slice.start],
+                                         quat_wxyz_to_rot6d(ego_at[rot_slice]),
+                                         ego_at[rot_slice.stop :]])
             merge_stats(ego_acc, ego_at.reshape(1, -1))
 
+            # --- navigation instruction in force at the anchor ------------------
             nav_instr, cot = "", None
             if nav_table is not None:
                 nav_ts = np.asarray(nav_table.column("timestamp_ns").to_pylist(), dtype=np.int64)
@@ -269,6 +301,7 @@ def build_driving_index(
                         if "cot_text" in nav_table.column_names else [""] * len(nav_ts))
                 nav_instr, cot = nearest_instruction(nav_ts, texts, cots, int(anchor_ns))
 
+            # --- future ego-rig trajectory projected from world localization -----
             traj = np.zeros((t_pred, D_ACTION), dtype=np.float32)
             valid = np.zeros(t_pred, dtype=np.int8)
             if loc_table is not None:
@@ -284,6 +317,7 @@ def build_driving_index(
                 traj, valid = gt_future_traj_ego(loc_ts, xy, yaw, ref_i, int(anchor_ns), dt_ns, t_pred)
                 merge_stats(traj_acc, traj)
 
+            # --- one index row per anchor ----------------------------------------
             rows.append({
                 "sample_id": f"{clip_dir.name}_{int(anchor_ns)}",
                 "clip_uri": str(clip_dir),
@@ -302,6 +336,7 @@ def build_driving_index(
     if not rows:
         raise ValueError(f"build_driving_index: no samples ingested under {root / 'raw_clips'}")
 
+    # --- aggregate the accumulators into dataset_statistics.json ---------------
     stats = {
         "mode": stats_mode,
         "ego_state": finalize_stats(ego_acc, d_state),
@@ -314,6 +349,7 @@ def build_driving_index(
     logger.info("[stats] %s: D_state=%s D_action=%s T_hist=%s T_pred=%s",
                 stats_path, d_state, D_ACTION, t_hist, t_pred)
 
+    # --- optional Lance write (fixed schema, spec §4.3) ------------------------
     lance_uri = None
     if write_lance:
         import lance

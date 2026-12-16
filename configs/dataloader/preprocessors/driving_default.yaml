@@ -24,29 +24,28 @@ chain:
   # ── P1: read (unchanged) ────────────────────────────────────────────────────
   - name: VideoDecodeProcessor
     kwargs:
-      color_jitter: null            # e.g. {brightness: 0.2, contrast: 0.2, saturation: 0.2}
       lru_size: 4
 
   - name: TopicSyncProcessor
     kwargs:
-      t_hist: 1                     # == dataset_statistics.json T_hist
-      stride_us: 100000
+      # Query times = VideoDecodeProcessor.frame_timestamps_ns (one ego row per frame).
       tolerance_us: null            # §12 O1: production defaults undecided
       overflow: nearest
       rot6d_source: null            # e.g. yaw_quat (must match ingest --rot6d-source)
 
-  # ── P2: image geometry (undistort / crop / resize; no normalization) ────────
+  # ── P2: image geometry + training-only jitter (no normalization) ───────────
   - name: ImagePreprocessProcessor
     kwargs:
       undistort: false              # needs calib.<cam>.intrinsics (+ cv2)
       crop: null                    # {cam: [x0, y0, x1, y1]}
       per_cam_resolution: null      # {cam: [H, W]} bilinear resize target
+      color_jitter: null            # training-only; e.g. {brightness: 0.2, contrast: 0.2, saturation: 0.2}
 
   # ── P2: normalization + visual layout (unchanged layouts) ───────────────────
   - name: MultiViewImageProcessor
     kwargs:
       mode: standard_tensor         # standard_tensor (model-agnostic default) | wam_canvas | qwen_vl_patch
-      # standard_tensor: per_cam_resolution: {cam_front: [H, W], ...}
+      # standard_tensor: per-camera tensors at the decoded resolution (resize is P2 geometry above)
       # wam_canvas: camera_layout: [cam_front, cam_left, cam_rear], canvas_size: [384, 320]
       # qwen_vl_patch: patch_size: 16, merge_size: 2 (matches Qwen3-VL when worker-packed)
       normalize: null               # e2e convention: {mean: [..0-255..], std: [..]}; null keeps /255

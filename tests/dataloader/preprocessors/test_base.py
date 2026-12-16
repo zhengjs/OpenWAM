@@ -41,7 +41,7 @@ def test_chain_executes_in_config_order(stats_path):
 def test_training_filter_drops_training_only(stats_path):
     chain = PreprocessorChainConfig(chain=[
         ProcessorSpec(name="VideoDecodeProcessor"),
-        ProcessorSpec(name="TopicSyncProcessor", kwargs={"t_hist": 1}),
+        ProcessorSpec(name="TopicSyncProcessor"),
         ProcessorSpec(name="EgoStateProcessor", kwargs={"stats_path": stats_path()}),
     ])
     train_chain = build_preprocessor_chain(chain, training=True)

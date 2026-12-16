@@ -32,8 +32,7 @@ def setup(tmp_path_factory):
     stats = root / "dataset_statistics.json"
     chain = PreprocessorChainConfig(chain=[
         ProcessorSpec(name="VideoDecodeProcessor", kwargs={"history_offsets": [-3, -6, -9]}),
-        ProcessorSpec(name="TopicSyncProcessor", kwargs={"t_hist": 3, "stride_us": 50_000,
-                                                 "rot6d_source": "yaw_quat"}),
+        ProcessorSpec(name="TopicSyncProcessor", kwargs={"rot6d_source": "yaw_quat"}),
         ProcessorSpec(name="EgoStateProcessor", kwargs={"stats_path": str(stats)}),
         ProcessorSpec(name="MultiViewImageProcessor", kwargs={"mode": "standard_tensor"}),
     ])
@@ -86,8 +85,8 @@ def test_getitem_runs_production_path_with_real_gt_and_4_frames(setup):
     for tensor in ctx.pixel_values_by_cam.values():
         assert tensor.shape[0] == 4  # T = 1 + len(history_offsets)
 
-    # ego history [t_hist=3, D_state=8] through the inherited topic_sync+ego_state.
-    assert tuple(ctx.ego_state_tensor.shape) == (3, 8)
+    # ego history [T=4, D_state=8] through the inherited topic_sync+ego_state.
+    assert tuple(ctx.ego_state_tensor.shape) == (4, 8)
 
     # Real projected future trajectory [T_pred=60, D_action=3], fully valid and
     # NOT all-zero (genuine localization projection, unlike the old zero stub).

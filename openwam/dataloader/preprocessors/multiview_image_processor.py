@@ -6,8 +6,8 @@
 - ``wam_canvas``: composite the camera views into ONE canvas per frame
   (reuses ``utils/multiview.py::assemble_multiview_layout``), output
   ``pixel_values`` ``[T_obs, C, H, W]``.
-- ``standard_tensor``: per-camera tensors, NO upsampling (only optional
-  ``per_cam_resolution`` downscale), output ``pixel_values_by_cam``.
+- ``standard_tensor``: per-camera tensors at the decoded resolution (resize
+  belongs to ``ImagePreprocessProcessor``), output ``pixel_values_by_cam``.
 - ``qwen_vl_patch``: dynamic-resolution patchification per frame (HF
   Qwen-VL convention), output packed ``pixel_values`` ``[L_patches, C*p*p]``
   plus ``image_grid_thw`` ``[N_images, 3]``; token merging happens model-side.
@@ -69,7 +69,6 @@ class MultiViewImageProcessor(BasePreprocessor):
         camera_layout: Optional[List[str]] = None,
         canvas_size: Optional[List[int]] = None,
         top_height_ratio: float = 2.0 / 3.0,
-        per_cam_resolution: Optional[Dict[str, List[int]]] = None,
         patch_size: int = 14,
         merge_size: int = 2,
         normalize: Optional[Dict[str, List[float]]] = None,
@@ -88,7 +87,6 @@ class MultiViewImageProcessor(BasePreprocessor):
         self.camera_layout = camera_layout
         self.canvas_size = tuple(canvas_size) if canvas_size else None
         self.top_height_ratio = top_height_ratio
-        self.per_cam_resolution = per_cam_resolution
         self.patch_size = int(patch_size)
         self.merge_size = int(merge_size)
         self.normalize = normalize
@@ -139,14 +137,7 @@ class MultiViewImageProcessor(BasePreprocessor):
     def _per_cam_tensors(self, raw_images: Dict[str, np.ndarray]) -> Dict[str, torch.Tensor]:
         out: Dict[str, torch.Tensor] = {}
         for cam, frames in raw_images.items():
-            resized = frames
-            target = (self.per_cam_resolution or {}).get(cam)
-            if target is not None:
-                th, tw = int(target[0]), int(target[1])
-                if frames.shape[1] != th or frames.shape[2] != tw:
-                    pil = [_to_pil(f).resize((tw, th), Image.BILINEAR) for f in frames]
-                    resized = np.stack([np.asarray(p) for p in pil], axis=0)
-            tensor = torch.from_numpy(np.ascontiguousarray(_scale(resized, self.normalize)))
+            tensor = torch.from_numpy(np.ascontiguousarray(_scale(frames, self.normalize)))
             out[cam] = tensor.permute(0, 3, 1, 2)  # [T, C, H, W]
         return out
 

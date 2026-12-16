@@ -34,11 +34,10 @@ def test_wam_canvas_layout():
     assert "raw_images" not in out  # consumed (popped)
 
 
-def test_standard_tensor_preserves_resolution_with_resize():
-    out = build({"mode": "standard_tensor",
-                 "per_cam_resolution": {c: [32, 40] for c in CAMS}}).process(make_data(raw_images()))
+def test_standard_tensor_preserves_resolution():
+    out = build({"mode": "standard_tensor"}).process(make_data(raw_images()))
     assert set(out[DatasetKey.PIXEL_VALUES_BY_CAM]) == set(CAMS)
-    assert out[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"].shape == (T, 3, 32, 40)
+    assert out[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"].shape == (T, 3, H, W)
 
 
 def test_qwen_vl_patch_pack_and_grid():

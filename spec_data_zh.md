@@ -203,6 +203,7 @@ calib.json
   "cameras": {
     "<cam>": {
       "intrinsics": [[fx,0,cx],[0,fy,cy],[0,0,1]],   # [3,3]
+      "distortion": [k1,k2,p1,p2,k3],                 # 径向/切向畸变系数(缺省视为全 0)
       "extrinsics": [[…],[…],[…],[…]]                 # [4,4] 相机 -> ego-rig
     }
   }
@@ -256,10 +257,11 @@ calib.json
 
 | 处理器 | 仅训练 | 输入 → 输出 |
 |---|---|---|
-| `VideoDecodeProcessor` | 是 | `clip_uri`+`cam_frame_offsets` → `raw_images: {cam:[T_obs,H,W,3]uint8}` + `frame_timestamps_ns`(MP4 PTS)。decord/PyAV,每 worker 单例句柄 + 有界 LRU;颜色抖动(仅训练、时间一致)从 `transforms/video.py` 移入。 |
-| `TopicSyncProcessor` | 是 | `clip_uri`+`anchor_timestamp_us`+`frame_timestamps_ns`+`calib` → `raw_ego_history: [T_hist,D_state]`(在锚点插值 `ego_motion.parquet`,经 `calib` 变换到 ego-rig 系)。插值类型/容差阈值/超限策略是配置字段(§12 O1 默认值未决)。旋转工具复用 `utils/poses.py`(6D/四元数)。**注:`raw_gt_trajectory` 不在此时产生 —— 它已在 Lance 预计算(§4.4),本处理器只做历史插值(见 §7)。** |
+| `VideoDecodeProcessor` | 是 | `clip_uri`+`cam_frame_offsets` → `raw_images: {cam:[T_obs,H,W,3]uint8}` + `frame_timestamps_ns`(MP4 PTS)。decord/PyAV,每 worker 单例句柄 + 有界 LRU。只负责解码,不做任何像素增强。 |
+| `TopicSyncProcessor` | 是 | `clip_uri`+`frame_timestamps_ns`+`calib` → `raw_ego_history: [T_obs,D_state]`(按解码帧 PTS 采样 `ego_motion.parquet`,与 `raw_images` 逐帧对齐,经 `calib` 变换到 ego-rig 系)。采样算法 `interp` 默认最近邻(对齐 e2e canbus 同步);`linear` 时普通列线性、旋转列(`rotation_columns: {列名: 格式}`)按 `utils/poses.py::ROTATION_INTERPOLATORS` 走 slerp / SO(3) 投影。容差阈值/超限策略是配置字段(§12 O1 默认值未决)。旋转工具复用 `utils/poses.py`(6D/四元数)。**注:`raw_gt_trajectory` 不在此时产生 —— 它已在 Lance 预计算(§4.4),本处理器只做历史插值(见 §7)。** |
+| `ImagePreprocessProcessor` | 否 | `raw_images` → `processed_images`(同布局 uint8):可选 undistort(`calib.<cam>.intrinsics` + `distortion` + cv2)/`crop`/`per_cam_resolution` 双线性缩放;可选 `color_jitter`(yaml 设值即启用,复用 `utils/video_augment.py::VideoColorJitter`,一个采样因子作用于全部相机与帧,在几何之后执行以省算力,仅 `training=True` 生效)。**同步回写 `calib`**:undistort 后畸变系数清零(输出是针孔视图)、crop 平移主点 `(cx-x0, cy-y0)`、resize 按 `(sx, sy)` 缩放 `fx/fy/cx/cy`;外参与图像空间无关、保持不变。不做归一化(归一化在布局阶段)。 |
 | `EgoStateProcessor` | 否 | `raw_ego_history`+`raw_gt_trajectory`+`raw_trajectory_valid_mask` → `ego_state_tensor`/`gt_trajectory_norm`/`trajectory_mask`。用 `dataset_statistics.json` 归一化,可选 Fourier 嵌入;提供 `denormalize_trajectory` + π0.5 风格 `state2str`(供 prompt 处理器)。 |
-| `MultiViewImageProcessor` | 否 | `raw_images` → 三布局之一(配置 `per_cam_resolution: {cam:[H,W]}` + `mode`):`standard_tensor`(**驾驶默认主路径**,`{cam:[T_obs,C,H,W]}` 不上采样、不耦合具体 VLM 的 patch/mean/std,供 WAM 与 VLA 共享,模型侧 GPU 张量适配器各自完成分块/归一化/token 合并)、`wam_canvas`(视差合成到单画布,字段随层级)、`qwen_vl_patch`(可选特化模式:动态分辨率分块 + `image_grid_thw`)。缩放/归一化参数 checkpoint 冻结。 |
+| `MultiViewImageProcessor` | 否 | `raw_images` → 三布局之一(配置 `mode`;缩放由 `ImagePreprocessProcessor` 负责):`standard_tensor`(**驾驶默认主路径**,`{cam:[T_obs,C,H,W]}` 按解码分辨率直出、不上采样、不耦合具体 VLM 的 patch/mean/std,供 WAM  与 VLA 共享,模型侧 GPU 张量适配器各自完成分块/归一化/token 合并)、`wam_canvas`( 视差合成到单画布,字段随层级)、`qwen_vl_patch`(可选特化模式:动态分辨率分块 + `image_grid_thw`)。缩放/归一化参数 checkpoint 冻结。 |
 | `VLAPromptTokenizeProcessor` | 否 | `nav_instruction`+相机 token+可选 `state2str`+`cot_text` → 默认 `tokenizer=null` 输出模型无关 `prompt`(由模型侧按视觉 grid 展开占位符并批分词);开启 CoT/FAST 协同训练时可选分词产出 `input_ids`/`attention_mask`/`vlm_labels`(`cot_text` 存在时 prompt token 置 -100,tokenizer 由模型配置注入)。 |
 
 双模式:

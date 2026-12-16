@@ -44,8 +44,7 @@ def make_data(storage):
 def build_chain(storage):
     chain = PreprocessorChainConfig(chain=[
         ProcessorSpec(name="VideoDecodeProcessor"),
-        ProcessorSpec(name="TopicSyncProcessor", kwargs={"t_hist": 3, "stride_us": 50_000,
-                                                 "rot6d_source": "yaw_quat"}),
+        ProcessorSpec(name="TopicSyncProcessor", kwargs={"rot6d_source": "yaw_quat"}),
         ProcessorSpec(name="EgoStateProcessor", kwargs={"stats_path": make_stats(storage),
                                                 "state_dim_names": ["speed", "yaw_rate"]}),
         ProcessorSpec(name="MultiViewImageProcessor", kwargs={"mode": "standard_tensor"}),
@@ -58,8 +57,8 @@ def test_chain_produces_all_processed_slots(storage):
     assert "raw_images" not in out and "raw_ego_history" not in out  # consumed (popped)
     assert out[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"].shape == (6, 3, 512, 1024)
     assert 0.0 <= float(out[DatasetKey.PIXEL_VALUES_BY_CAM]["cam_front"].max()) <= 1.0
-    # D_state after quat->rot6d: speed + yaw_rate + 6 = 8
-    assert out[DatasetKey.EGO_STATE_TENSOR].shape == (3, 8)
+    # D_state after quat->rot6d: speed + yaw_rate + 6 = 8; one ego row per frame.
+    assert out[DatasetKey.EGO_STATE_TENSOR].shape == (6, 8)
     assert out[DatasetKey.GT_TRAJECTORY_NORM].shape == (3, 3)
     assert out[DatasetKey.TRAJECTORY_MASK].tolist() == [True, True, True]
     # per-read-frame timestamps: T_obs entries, strictly ascending
@@ -70,7 +69,7 @@ def test_chain_produces_all_processed_slots(storage):
 def test_topic_sync_interpolates_speed_at_anchor(storage):
     out = build_chain(storage).process(make_data(storage))
     # anchor sits between topic rows 3/4 (speed 3.0-3.33); history queried at
-    # -50ms steps -> strictly before the anchor, all inside [0, 10] pre-norm.
+    # the decoded frame PTS (offsets 2..7) -> all inside [0, 10] pre-norm.
     # min_max (/10*2-1): speed block in [-1, 1]; identity quat -> rot6d
     # normalizes to [-0.8, -1, -1, -1, -0.8, -1].
     assert np.allclose(out[DatasetKey.EGO_STATE_TENSOR].numpy()[0, 2:], [-0.8, -1, -1, -1, -0.8, -1], atol=1e-6)
@@ -80,11 +79,12 @@ def test_topic_sync_interpolates_speed_at_anchor(storage):
 def test_tolerance_gate_error_policy(storage):
     chain = PreprocessorChainConfig(chain=[
         ProcessorSpec(name="TopicSyncProcessor", kwargs={
-            "t_hist": 1, "tolerance_us": 1, "overflow": "error",
-            "rot6d_source": "yaw_quat"}),
+            "tolerance_us": 1, "overflow": "error", "rot6d_source": "yaw_quat"}),
     ])
+    data = make_data(storage)
+    data[DatasetKey.FRAME_TIMESTAMPS_NS] = np.array([int(storage["ts"][3]) + 500_000])
     with pytest.raises(ValueError, match="exceeds"):
-        PreProcessorPipeline.from_config(chain).process(make_data(storage))
+        PreProcessorPipeline.from_config(chain).process(data)
 
 
 def test_clip_reader_lru_singleton(storage):

@@ -7,7 +7,7 @@
 #
 # The preprocessor chain below is the smoke-tuned variant of
 # preprocessors/driving_default.yaml: wam_canvas layout (the Wan-bridge path,
-# spec §6.2) at a %32 canvas, TopicSyncProcessor t_hist/rot6d matching the
+# spec §6.2) at a %32 canvas, TopicSyncProcessor rot6d matching the
 # ingested stats (D_state=8 = speed + yaw_rate + quat->rot6d). The Lance index
 # stores ONE current keyframe per camera; VideoDecodeProcessor.history_offsets
 # derives the model temporal window (current frame + {-3,-6,-9} = 4 frames).
@@ -38,21 +38,20 @@ preprocessor_chain:
   chain:
     - name: VideoDecodeProcessor
       kwargs:
-        color_jitter: null
         lru_size: 4
         history_offsets: [-3, -6, -9]   # current frame + 3 history -> T=4 (changeable)
     - name: TopicSyncProcessor
       kwargs:
-        t_hist: 3
-        stride_us: 50000
         tolerance_us: null
         overflow: nearest
         rot6d_source: yaw_quat        # quat -> rot6d: D_state = 2 + 6 = 8
-    # P2 geometry: no-op here (the canvas layout owns the resize); undistort/crop
-    # stay available without touching the decode stage.
+    # P2 geometry + training-only jitter: geometry is a no-op here (the canvas
+    # layout owns the resize); undistort/crop stay available without touching
+    # the decode stage.
     - name: ImagePreprocessProcessor
       kwargs:
         undistort: false
+        color_jitter: null
     - name: MultiViewImageProcessor
       kwargs:
         mode: wam_canvas              # 3-of-7-cam composite canvas for the Wan bridge

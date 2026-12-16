@@ -100,7 +100,8 @@ class AutoDrivingDataset(BaseDataset):
                 │   ├── localization.parquet        # timestamp_ns, x, y, yaw (world frame)
                 │   └── navigation.parquet          # timestamp_ns, instruction[, cot_text]
                 └── calib.json                      # {"cameras": {cam: {"intrinsics": 3x3,
-                                                    #              "extrinsics": 4x4}}}
+                                                    #   "distortion": [k1,k2,p1,p2,k3],
+                                                    #   "extrinsics": 4x4}}}
 
     One index row (fixed schema, spec_data_zh.md §4.3)::
 

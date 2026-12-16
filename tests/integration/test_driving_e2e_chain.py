@@ -88,7 +88,7 @@ def test_chain_produces_complete_pipeline_context(storage):
     assert tuple(ctx.pixel_values.shape) == (4, 3, 96, 128)
 
     # ego state through topic_sync + ego_state (speed + yaw_rate + rot6d = 8).
-    assert tuple(ctx.ego_state_tensor.shape) == (3, 8)
+    assert tuple(ctx.ego_state_tensor.shape) == (4, 8)
 
     # xy / yaw block still normalized by the existing `trajectory` stats block.
     assert tuple(ctx.gt_trajectory_norm.shape) == (60, 3)
@@ -130,8 +130,7 @@ def test_runtime_trajectory_matches_lance_precomputed_gt(storage):
     existing ego_state normalization stay valid."""
     baseline_chain = PreprocessorChainConfig(chain=[
         ProcessorSpec(name="VideoDecodeProcessor", kwargs={"history_offsets": [-3, -6, -9]}),
-        ProcessorSpec(name="TopicSyncProcessor", kwargs={"t_hist": 3, "stride_us": 50_000,
-                                                 "rot6d_source": "yaw_quat"}),
+        ProcessorSpec(name="TopicSyncProcessor", kwargs={"rot6d_source": "yaw_quat"}),
         ProcessorSpec(name="MultiViewImageProcessor", kwargs={
             "mode": "wam_canvas",
             "camera_layout": ["cam_front", "cam_front_left", "cam_rear"],
@@ -222,7 +221,7 @@ def test_vla_config_runs_end_to_end(storage):
     ctx = AutoDrivingDataset._assemble_context(pipeline.process(row_data(storage)))
 
     assert set(ctx.pixel_values_by_cam) == set(CAMERA_LAYOUT)
-    assert tuple(ctx.pixel_values_by_cam["cam_front"].shape) == (4, 3, 64, 128)
+    assert tuple(ctx.pixel_values_by_cam["cam_front"].shape) == (4, 3, 128, 256)
     assert tuple(ctx.pixel_values_by_cam["cam_rear"].shape) == (4, 3, 32, 64)
     assert tuple(ctx.gt_future_alon.shape) == (60, 1)
     assert "<v_x>" not in ctx.prompt

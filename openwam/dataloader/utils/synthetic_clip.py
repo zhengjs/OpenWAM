@@ -135,6 +135,8 @@ def build_synthetic_clip(root: Path, n_frames: int = 300, fps: int = 10) -> dict
         calib["cameras"][cam] = {
             # fx=fy≈width (≈53° HFOV), principal point at the frame center.
             "intrinsics": [[float(w), 0.0, w / 2], [0.0, float(h), h / 2], [0.0, 0.0, 1.0]],
+            # Synthetic pinhole render: no lens distortion (k1, k2, p1, p2, k3).
+            "distortion": [0.0] * 5,
             "extrinsics": np.eye(4).tolist(),
         }
     (clip / "calib.json").write_text(json.dumps(calib), encoding="utf-8")

@@ -150,7 +150,8 @@ class ClipHandle:
 
     @property
     def calib(self) -> dict:
-        """``calib.json`` (read-once, cached): ``{"cameras": {cam: {intrinsics, extrinsics}}}``."""
+        """``calib.json`` (read-once, cached): ``{"cameras": {cam: {intrinsics,
+        distortion, extrinsics}}}``."""
         if self._calib is None:
             self._calib = json.loads((self.clip_uri / "calib.json").read_text(encoding="utf-8"))
         return self._calib
