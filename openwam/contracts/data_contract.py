@@ -84,6 +84,10 @@ class PipelineContext:
     # [6] rollout initial condition (x, y, yaw, v, a, dyaw) at the anchor frame.
     ego_current_state: Optional[Tensor] = None
 
+    # ── Optional 3D obstacle supervision (Track B) ──────────────────────────
+    obstacles_3d: Optional[Tensor] = None
+    obstacles_mask: Optional[Tensor] = None
+
 
 @dataclass(frozen=True)
 class ModelInputBatch:
@@ -127,6 +131,10 @@ class ModelInputBatch:
     gt_future_dyaw: Optional[Tensor] = None
     # [B, 6] rollout initial condition (x, y, yaw, v, a, dyaw).
     ego_current_state: Optional[Tensor] = None
+
+    # Optional 3D obstacle supervision: [B, N_obs, 10] and [B, N_obs] bool.
+    obstacles_3d: Optional[Tensor] = None
+    obstacles_mask: Optional[Tensor] = None
 
     # [B] float32.
     sample_weights: Optional[Tensor] = None

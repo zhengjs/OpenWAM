@@ -20,7 +20,7 @@
 # This file IS the ``PreprocessorChainConfig`` block: its top-level ``chain`` key
 # is mounted by the dataset configs via ``defaults: - preprocessors/driving_default
 # @preprocessor_chain`` (see configs/dataloader/driving/lance_clip.yaml).
-chain:
+preprocessor_chain:
   # ── P1: read (unchanged) ────────────────────────────────────────────────────
   - name: VideoDecodeProcessor
     kwargs:
@@ -69,6 +69,7 @@ chain:
       kappa_upsample_ratio: 10      # e2e internal 1/10 kappa storage convention
       write_back_gt: true           # feed the runtime xy/yaw into EgoStateProcessor
       fde_check: warn               # off | warn | drop (stage-6 consistency)
+      use_trapezoidal_dyaw: true
 
   # ── P4: navigation text (+ constant empty navigation image) ─────────────────
   - name: NavigationTextProcessor

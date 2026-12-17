@@ -14,8 +14,9 @@ consistently (yaw wraps, and interpolating position breaks the differential
 consistency with speed).
 
 The xy / yaw / validity channels reuse ``utils.ingest.gt_future_traj_ego``
-verbatim, so the runtime trajectory is bit-compatible with the Lance
-precomputed ``gt_future_traj_ego`` column (the parity baseline) and with
+verbatim (horizon mask and ``timestamp_diff_threshold`` gate included), so the
+runtime trajectory is bit-compatible with the Lance precomputed
+``gt_future_traj_ego`` column (the parity baseline) and with
 ``dataset_statistics.json``'s ``trajectory`` block.
 
 Channel semantics (e2e):
@@ -142,7 +143,7 @@ class TrajectoryProcessor(BasePreprocessor):
         write_back_gt: bool = True,
         fde_check: str = "warn",
         fde_horizons_s: Sequence[float] = (3.0, 6.0),
-        fde_thresholds_m: Sequence[float] = (3.0, 6.0),
+        fde_thresholds_m: Sequence[float] = (0.1, 0.3),
         use_trapezoidal_dyaw: bool = False,
     ):
         if overflow not in _OVERFLOW_POLICIES:
@@ -184,6 +185,7 @@ class TrajectoryProcessor(BasePreprocessor):
         self.accel_column = accel_column
         self.accel_source = accel_source
         self.kappa_upsample_ratio = int(kappa_upsample_ratio)
+        self._vehicle_size_explicit = vehicle_size is not None
         self.vehicle_size = [float(v) for v in (vehicle_size or (0.0, 0.0))]
         self.d2_corners = [float(v) for v in (d2_corners or (0.0, 0.0, 0.0, 0.0))]
         if len(self.vehicle_size) != 2 or len(self.d2_corners) != 4:
@@ -207,24 +209,19 @@ class TrajectoryProcessor(BasePreprocessor):
         dt_ns = self.dt_pred_us * 1000
         dt_s = self.dt_pred_us / 1e6
         horizon = self.future_len
-        cur = self.past_len  # grid index of the current frame
+        cur_index = self.past_len  # grid index of the current frame
 
         loc = handle.localization
         if loc is None:
-            logger.warning("trajectory: %s has no localization.parquet — emitting empty channels", clip_uri)
-            return self._emit_degraded(data, dt_s)
+            raise ValueError(f"trajectory: {clip_uri} has no localization.parquet")
 
         loc_ts, xy, yaw = self._sorted_localization(loc)
         ref_i = int(np.clip(np.searchsorted(loc_ts, anchor_ns), 0, len(loc_ts) - 1))
 
-        # xy / yaw / horizon validity: the ingest math, reused verbatim so the
-        # runtime channels stay bit-compatible with the Lance column.
-        traj, valid = gt_future_traj_ego(loc_ts, xy, yaw, ref_i, anchor_ns, dt_ns, horizon)
-        future_ts = anchor_ns + dt_ns * np.arange(1, horizon + 1, dtype=np.int64)
-        matched = np.clip(np.searchsorted(loc_ts, future_ts), 0, len(loc_ts) - 1)
-        loc_gated = self._apply_gate(np.abs(loc_ts[matched] - future_ts), valid, traj)
-        valid = loc_gated[0]
-        traj = loc_gated[1]
+        # xy / yaw / horizon validity / gate: the ingest math, reused verbatim so
+        # the runtime channels stay bit-compatible with the Lance column.
+        traj, valid = gt_future_traj_ego(loc_ts, xy, yaw, ref_i, anchor_ns, dt_ns, horizon,
+                                         max_gap_ns=self.gate_ns, overflow=self.overflow)
 
         past_xy, past_valid = self._past_trajectory(loc_ts, xy, yaw, ref_i, anchor_ns, dt_ns)
         past_xy = past_xy * past_valid[:, None]
@@ -232,31 +229,31 @@ class TrajectoryProcessor(BasePreprocessor):
         grid_ns = anchor_ns + dt_ns * np.arange(-self.past_len, horizon + 1, dtype=np.int64)
         v_grid, dyaw_grid, a_grid = self._kinematics(handle, grid_ns, dt_s)
 
-        f_slice = slice(cur + 1, None)
+        f_slice = slice(cur_index + 1, None)
         v_f, dyaw_f, a_f = v_grid[f_slice], dyaw_grid[f_slice], a_grid[f_slice]
-        yaw_f = traj[:, 2].astype(np.float64)
-        mask_f = valid.astype(np.float64)
+        yaw_f = traj[:, 2]
+        mask_f = valid.astype(np.float32)
 
         # Zero the sampled channels where the step is invalid (same hold-last /
         # zeroed semantics as ingest's beyond-horizon steps).
         v_f, dyaw_f, a_f = v_f * mask_f, dyaw_f * mask_f, a_f * mask_f
-        kappa_raw = dyaw_f / np.maximum(1.0, np.abs(v_f))
+        kappa_raw = dyaw_f / np.maximum(np.float32(1.0), np.abs(v_f))
         vxvy = np.stack([v_f * np.cos(yaw_f), v_f * np.sin(yaw_f)], axis=1)
         axay = self._differentiate(vxvy, a_f, yaw_f, dt_s)
 
-        future_xy = traj[:, :2].astype(np.float64)
+        future_xy = traj[:, :2]
         data[DatasetKey.TRAJECTORY_DT_S] = float(dt_s)
-        data[DatasetKey.FUTURE_TRAJECTORY] = future_xy.astype(np.float32)
-        data[DatasetKey.FUTURE_TRAJECTORY_YAW] = yaw_f.reshape(-1, 1).astype(np.float32)
-        data[DatasetKey.FUTURE_TRAJECTORY_VXVY] = vxvy.astype(np.float32)
-        data[DatasetKey.FUTURE_TRAJECTORY_VLON] = v_f.reshape(-1, 1).astype(np.float32)
-        data[DatasetKey.FUTURE_TRAJECTORY_ALON] = a_f.reshape(-1, 1).astype(np.float32)
-        data[DatasetKey.FUTURE_TRAJECTORY_DYAW] = dyaw_f.reshape(-1, 1).astype(np.float32)
-        data[DatasetKey.FUTURE_TRAJECTORY_KAPPA] = (kappa_raw * self.kappa_upsample_ratio).reshape(-1, 1).astype(np.float32)
-        data[DatasetKey.FUTURE_TRAJECTORY_AXAY] = axay.astype(np.float32)
+        data[DatasetKey.FUTURE_TRAJECTORY] = future_xy
+        data[DatasetKey.FUTURE_TRAJECTORY_YAW] = yaw_f.reshape(-1, 1)
+        data[DatasetKey.FUTURE_TRAJECTORY_VXVY] = vxvy
+        data[DatasetKey.FUTURE_TRAJECTORY_VLON] = v_f.reshape(-1, 1)
+        data[DatasetKey.FUTURE_TRAJECTORY_ALON] = a_f.reshape(-1, 1)
+        data[DatasetKey.FUTURE_TRAJECTORY_DYAW] = dyaw_f.reshape(-1, 1)
+        data[DatasetKey.FUTURE_TRAJECTORY_KAPPA] = (kappa_raw * self.kappa_upsample_ratio).reshape(-1, 1)
+        data[DatasetKey.FUTURE_TRAJECTORY_AXAY] = axay
         data[DatasetKey.PAST_TRAJECTORY] = past_xy.astype(np.float32)
 
-        v_cur, a_cur, dyaw_cur = float(v_grid[cur]), float(a_grid[cur]), float(dyaw_grid[cur])
+        v_cur, a_cur, dyaw_cur = v_grid[cur_index], a_grid[cur_index], dyaw_grid[cur_index]
         data[DatasetKey.LOCAL_TRAJECTORY] = np.zeros((1, 2), dtype=np.float32)
         data[DatasetKey.LOCAL_TRAJECTORY_YAW] = np.zeros((1, 1), dtype=np.float32)
         data[DatasetKey.LOCAL_TRAJECTORY_WJD] = np.array([[v_cur]], dtype=np.float32)
@@ -265,13 +262,18 @@ class TrajectoryProcessor(BasePreprocessor):
         current_state = np.array([0.0, 0.0, 0.0, v_cur, a_cur, dyaw_cur], dtype=np.float32)
         data[DatasetKey.EGO_CURRENT_STATE] = current_state
 
+        v_size = self.vehicle_size
+        if not self._vehicle_size_explicit:
+            vd = (data.get(DatasetKey.CALIB) or {}).get("vehicle_dimensions")
+            if isinstance(vd, dict) and "length" in vd and "width" in vd:
+                v_size = [float(vd["length"]), float(vd["width"])]
         data[DatasetKey.SMOOTHED_EGO_FUTURE] = self._smoothed_block(
-            future_xy, yaw_f, vxvy, axay, kappa_raw, v_f, a_f, current_state
+            future_xy, yaw_f, vxvy, axay, kappa_raw, v_f, a_f, current_state, v_size
         )
 
         if self.write_back_gt:
-            data[DatasetKey.RAW_GT_TRAJECTORY] = traj.astype(np.float32)
-            data[DatasetKey.RAW_TRAJECTORY_VALID_MASK] = valid.astype(np.int8)
+            data[DatasetKey.RAW_GT_TRAJECTORY] = traj
+            data[DatasetKey.RAW_TRAJECTORY_VALID_MASK] = valid
 
         self._consistency_check(data, a_f, dyaw_f, current_state, dt_s, future_xy, valid)
         return data
@@ -292,28 +294,6 @@ class TrajectoryProcessor(BasePreprocessor):
         )
         yaw = np.asarray(table.column("yaw").to_pylist(), dtype=np.float64)[order]
         return ts, xy, yaw
-
-    def _apply_gate(self, dist_ns: np.ndarray, valid: np.ndarray, traj: np.ndarray):
-        """Apply the ``timestamp_diff_threshold`` policy to the future steps."""
-        if self.overflow == "nearest":
-            return valid, traj
-        bad = dist_ns > self.gate_ns
-        if not bad.any():
-            return valid, traj
-        if self.overflow == "error":
-            raise ValueError(
-                f"trajectory: localization gap {int(dist_ns[bad].max()) / 1e9:.3f}s exceeds "
-                f"timestamp_diff_threshold {self.gate_ns / 1e9:.3f}s at {int(bad.sum())} steps"
-            )
-        if self.overflow == "zero_fill":
-            traj = traj.copy()
-            traj[bad] = 0.0
-            return valid, traj
-        # "mask": invalid + zeroed, exactly like ingest's beyond-horizon steps.
-        valid = valid.copy()
-        valid[bad] = 0
-        traj = traj * valid[:, None]
-        return valid, traj
 
     def _past_trajectory(self, loc_ts, xy, yaw, ref_i: int, anchor_ns: int, dt_ns: int):
         """Past grid points (current frame included) in the anchor's ego frame."""
@@ -347,7 +327,7 @@ class TrajectoryProcessor(BasePreprocessor):
                 raise ValueError(
                     f"trajectory: ego_motion column {name!r} not in {table.column_names}"
                 )
-            return np.asarray(table.column(name).to_pylist(), dtype=np.float64)[order][idx]
+            return np.asarray(table.column(name).to_pylist(), dtype=np.float32)[order][idx]
 
         v = column(self.speed_column)
         dyaw = column(self.yaw_rate_column)
@@ -391,8 +371,9 @@ class TrajectoryProcessor(BasePreprocessor):
 
     # ----- outputs -----------------------------------------------------------------
 
-    def _smoothed_block(self, future_xy, yaw, vxvy, axay, kappa, v_lon, a_lon, current_state):
+    def _smoothed_block(self, future_xy, yaw, vxvy, axay, kappa, v_lon, a_lon, current_state, vehicle_size=None):
         """18-column e2e schema, current frame first (downstream uses ``[1:]``)."""
+        v_size = vehicle_size if vehicle_size is not None else self.vehicle_size
         rows = len(future_xy) + 1
         out = np.zeros((rows, len(_SMOOTHED_COLUMNS)), dtype=np.float32)
         out[1:, 0:2] = future_xy
@@ -403,8 +384,8 @@ class TrajectoryProcessor(BasePreprocessor):
         out[1:, 10] = v_lon
         out[1:, 11] = a_lon
         # dkappa / jerk stay zero-filled (canE path: no C++ smoother).
-        out[:, 2] = self.vehicle_size[0]
-        out[:, 3] = self.vehicle_size[1]
+        out[:, 2] = v_size[0]
+        out[:, 3] = v_size[1]
         out[:, 14:18] = np.asarray(self.d2_corners, dtype=np.float32)
         out[0, 10] = current_state[3]
         out[0, 11] = current_state[4]

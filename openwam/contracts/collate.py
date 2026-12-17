@@ -174,6 +174,8 @@ def _collate_state_action(ctxs: List[PipelineContext]) -> dict:
         "gt_future_alon": None,
         "gt_future_dyaw": None,
         "ego_current_state": None,
+        "obstacles_3d": None,
+        "obstacles_mask": None,
     }
     if _all_or_none("ego_state_tensor", egos):
         promoted = [e if e.dim() == 2 else e.unsqueeze(0) for e in egos]  # [D] -> [1, D]
@@ -209,6 +211,14 @@ def _collate_state_action(ctxs: List[PipelineContext]) -> dict:
     states = [c.ego_current_state for c in ctxs]
     if _all_or_none("ego_current_state", states):
         kwargs["ego_current_state"] = _stack_equal_shapes(list(states), "ego_current_state")  # [B, 6]
+
+    obs_boxes = [c.obstacles_3d for c in ctxs]
+    if _all_or_none("obstacles_3d", obs_boxes):
+        kwargs["obstacles_3d"] = _stack_equal_shapes(list(obs_boxes), "obstacles_3d")
+
+    obs_masks = [c.obstacles_mask for c in ctxs]
+    if _all_or_none("obstacles_mask", obs_masks):
+        kwargs["obstacles_mask"] = _stack_equal_shapes(list(obs_masks), "obstacles_mask")
     return kwargs
 
 

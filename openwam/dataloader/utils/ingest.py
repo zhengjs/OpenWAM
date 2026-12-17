@@ -48,6 +48,9 @@ STAT_KEYS = ("min", "max", "q01", "q99", "mean", "std")
 # The ego-rig future trajectory is always (x, y, yaw).
 D_ACTION = 3
 
+# Gate policies for ``gt_future_traj_ego`` when ``max_gap_ns`` is given.
+_TRAJ_OVERFLOW_POLICIES = ("mask", "zero_fill", "nearest", "error")
+
 
 # ---------------------------------------------------------------- anchors ----
 
@@ -70,12 +73,23 @@ def match_cam_frames(pts_ns: np.ndarray, anchor_ns: np.ndarray, tol_us: int) -> 
 
 
 def gt_future_traj_ego(loc_ts: np.ndarray, xy: np.ndarray, yaw: np.ndarray,
-                       anchor_i: int, anchor_ns: int, dt_ns: int, t_pred: int) -> tuple:
+                       anchor_i: int, anchor_ns: int, dt_ns: int, t_pred: int,
+                       *, max_gap_ns: Optional[int] = None, overflow: str = "mask") -> tuple:
     """World poses → ego-rig future trajectory ``[T_pred, 3]`` (dx, dy, dyaw).
 
     Returns ``(traj, valid_mask)``; steps beyond the localization horizon are
     marked invalid (mask 0) with the last valid value held.
+
+    ``max_gap_ns`` gates the steps whose matched localization row is farther than
+    the threshold (``None`` = horizon-only, the ingest default): ``mask`` marks
+    them invalid + zeroed, ``zero_fill`` zeroes the values and keeps the horizon
+    mask, ``nearest`` skips the gate, ``error`` raises. The gate runs on the same
+    ``j`` the lookup used, so callers never recompute the matching.
     """
+    if overflow not in _TRAJ_OVERFLOW_POLICIES:
+        raise ValueError(
+            f"gt_future_traj_ego: unknown overflow={overflow!r}; expected {_TRAJ_OVERFLOW_POLICIES}"
+        )
     future_ts = anchor_ns + dt_ns * np.arange(1, t_pred + 1, dtype=np.int64)
     j = np.clip(np.searchsorted(loc_ts, future_ts), 0, len(loc_ts) - 1)
     valid = (future_ts <= loc_ts[-1]).astype(np.int8)
@@ -89,6 +103,23 @@ def gt_future_traj_ego(loc_ts: np.ndarray, xy: np.ndarray, yaw: np.ndarray,
     ey = -s * dx + c * dy
     traj = np.stack([ex, ey, yaw[j] - th0], axis=1).astype(np.float32)
     traj = traj * valid[:, None]  # hold-last semantics: invalid steps zeroed
+
+    if max_gap_ns is not None and overflow != "nearest":
+        gap = np.abs(loc_ts[j] - future_ts)
+        bad = gap > max_gap_ns
+        if bad.any():
+            if overflow == "error":
+                raise ValueError(
+                    f"gt_future_traj_ego: localization gap {int(gap[bad].max()) / 1e9:.3f}s exceeds "
+                    f"max_gap {max_gap_ns / 1e9:.3f}s at {int(bad.sum())} steps"
+                )
+            if overflow == "zero_fill":
+                traj = traj.copy()
+                traj[bad] = 0.0
+            else:  # "mask": invalid + zeroed, like the beyond-horizon steps
+                valid = valid.copy()
+                valid[bad] = 0
+                traj = traj * valid[:, None]
     return traj, valid
 
 
@@ -280,6 +311,13 @@ def build_driving_index(
             clip_dir / "topics" / "navigation.parquet").is_file() else None
         loc_table = pq.read_table(clip_dir / "topics" / "localization.parquet") if (
             clip_dir / "topics" / "localization.parquet").is_file() else None
+        clip_tags = list(tags)
+        meta_path = clip_dir / "metadata.json"
+        if meta_path.is_file():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            for t in meta.get("scene_tags") or []:
+                if t not in clip_tags:
+                    clip_tags.append(t)
 
         for ai, anchor_ns in enumerate(anchors):
             # --- ego state at the anchor, same sampling rules as topic_sync -----
@@ -327,7 +365,7 @@ def build_driving_index(
                 "cam_frame_offsets": {cam: [int(offsets_by_cam[cam][ai])] for cam in cams},
                 "nav_instruction": nav_instr,
                 "cot_text": cot,
-                "scene_tags": tags,
+                "scene_tags": clip_tags,
                 "sample_weight": 1.0,
                 "gt_future_traj_ego": traj.reshape(-1).tolist(),
                 "valid_mask": valid.tolist(),

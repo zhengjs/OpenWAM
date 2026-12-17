@@ -275,7 +275,13 @@ def test_vla_driving_smoke_variants_end_to_end(tmp_path, tiny_qwen3_vl_dir, vari
 
 
 def test_trainer_iter_mixture_and_resume_with_weight_annealing(tmp_path, tiny_qwen3_vl_dir):
+    from omegaconf import OmegaConf
+
     from openwam.dataloader.dataset.registry import build_dataset
+
+    pa_lance = PROJECT_ROOT / "data" / "physicalai_av_lance" / "lance_indices" / "physicalai_av_v0.lance"
+    if not pa_lance.exists():
+        pytest.skip(f"PhysicalAI-AV Lance dataset not found at {pa_lance}")
 
     with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
         cfg = compose(
@@ -295,23 +301,31 @@ def test_trainer_iter_mixture_and_resume_with_weight_annealing(tmp_path, tiny_qw
                 "training.debug_num_layers=2",
             ],
         )
+        cfg_pa = compose(
+            config_name="train",
+            overrides=["+experiment=vla_physicalai_smoke"],
+        )
 
     dl_cfg = dict(cfg.dataloader)
     dl_cfg["dataset_dir"] = str(tmp_path / "storage_a")
     dl_cfg["stats_path"] = str(tmp_path / "storage_a" / "dataset_statistics.json")
-    ds_a = build_dataset(dl_cfg, split="train")
-    dl_cfg_b = dict(dl_cfg)
-    dl_cfg_b["dataset_dir"] = str(tmp_path / "storage_b")
-    dl_cfg_b["stats_path"] = str(tmp_path / "storage_b" / "dataset_statistics.json")
-    ds_b = build_dataset(dl_cfg_b, split="train")
+    ds_dummy = build_dataset(dl_cfg, split="train")
 
-    iter_ds = IterMixtureDataset(datasets=[ds_a, ds_b], names=["src_a", "src_b"])
+    pa_cfg = OmegaConf.to_container(cfg_pa.dataloader, resolve=True)
+    pa_cfg["dataset_dir"] = str(PROJECT_ROOT / "data" / "physicalai_av_lance")
+    pa_cfg["stats_path"] = str(PROJECT_ROOT / "data" / "physicalai_av_lance" / "dataset_statistics.json")
+    for step in pa_cfg["preprocessor_chain"]["chain"]:
+        if step["name"] in ("TrajectoryProcessor", "EgoStateProcessor"):
+            step["kwargs"]["stats_path"] = pa_cfg["stats_path"]
+    ds_pa = build_dataset(OmegaConf.create(pa_cfg), split="train")
+
+    iter_ds = IterMixtureDataset(datasets=[ds_dummy, ds_pa], names=["dummy", "physicalai_av"])
     cfg.dataloader = {
         "type": "IterMixtureDataset",
         "weight_anneal_schedule": "linear",
         "datasets": {
-            "src_a": {"weight_start": 0.9, "weight_end": 0.1},
-            "src_b": {"weight_start": 0.1, "weight_end": 0.9},
+            "dummy": {"weight_start": 0.5, "weight_end": 0.5},
+            "physicalai_av": {"weight_start": 0.5, "weight_end": 0.5},
         },
     }
 

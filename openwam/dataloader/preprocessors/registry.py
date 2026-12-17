@@ -70,6 +70,7 @@ def _register_builtins() -> None:
     from openwam.dataloader.preprocessors.multiview_image_processor import MultiViewImageProcessor
     from openwam.dataloader.preprocessors.navigation_geometry_processor import NavigationGeometryProcessor
     from openwam.dataloader.preprocessors.navigation_text_processor import NavigationTextProcessor
+    from openwam.dataloader.preprocessors.obstacle_processor import ObstacleProcessor
     from openwam.dataloader.preprocessors.prompt_template_processor import PromptTemplateProcessor
     from openwam.dataloader.preprocessors.prompt_text_processor import PromptTextProcessor
     from openwam.dataloader.preprocessors.static_elem_processor import StaticElemProcessor
@@ -87,6 +88,7 @@ def _register_builtins() -> None:
         MultiViewImageProcessor,
         NavigationGeometryProcessor,
         NavigationTextProcessor,
+        ObstacleProcessor,
         PromptTemplateProcessor,
         PromptTextProcessor,
         StaticElemProcessor,

@@ -32,6 +32,12 @@ class DatasetKey:
     # ── Dataset-seeded: optional Lance columns (present only on some indices) ──
     FSM_ACTION = "fsm_action"                    # lane-change state machine (P7)
     LANE_CHANGE_DIRECTION = "lane_change_direction"  # STRAIGHT / LEFT / RIGHT (P7)
+    CLIP_METADATA = "clip_metadata"              # optional per-clip metadata.json
+
+    # ── Processor-produced: 3D obstacle supervision (optional) ──────────────
+    OBSTACLES_3D = "obstacles_3d"                # [max_obstacles, 10] (xyz, lwh, wxyz)
+    OBSTACLES_MASK = "obstacles_mask"            # [max_obstacles] bool
+    OBSTACLE_CLASSES = "obstacle_classes"        # list[str] (padded with "")
 
     # ── Dataset-seeded or processor-produced: raw decoded slots ──────────────
     RAW_IMAGES = "raw_images"                    # {cam: [T,H,W,3] uint8} (multicam_decode)

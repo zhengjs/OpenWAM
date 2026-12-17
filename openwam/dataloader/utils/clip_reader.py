@@ -149,6 +149,24 @@ class ClipHandle:
         return self._topic("navigation")
 
     @property
+    def obstacles(self):
+        """``topics/obstacles.parquet`` (3D obstacle boxes) or ``None``."""
+        return self._topic("obstacles")
+
+    @property
+    def reasoning(self):
+        """``topics/reasoning.parquet`` (OOD reasoning events) or ``None``."""
+        return self._topic("reasoning")
+
+    @property
+    def metadata(self) -> dict | None:
+        """``metadata.json`` (collection metadata & splits) or ``None``."""
+        if not hasattr(self, "_metadata"):
+            path = self.clip_uri / "metadata.json"
+            self._metadata = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+        return self._metadata
+
+    @property
     def calib(self) -> dict:
         """``calib.json`` (read-once, cached): ``{"cameras": {cam: {intrinsics,
         distortion, extrinsics}}}``."""

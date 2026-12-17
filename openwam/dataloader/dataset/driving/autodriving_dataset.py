@@ -69,10 +69,14 @@ def _as_tensor(value):
 def _load_calib(clip_uri: str) -> str:
     """Per-process calib cache keyed by clip dir (spec §4.4); returns the JSON
     string so the cached value is immutable."""
-    import json
-    from pathlib import Path
-
     return (Path(clip_uri) / "calib.json").read_text(encoding="utf-8")
+
+
+@lru_cache(maxsize=64)
+def _load_metadata(clip_uri: str) -> Optional[str]:
+    """Per-process optional metadata.json cache keyed by clip dir."""
+    path = Path(clip_uri) / "metadata.json"
+    return path.read_text(encoding="utf-8") if path.is_file() else None
 
 
 class AutoDrivingDataset(BaseDataset):
@@ -195,6 +199,9 @@ class AutoDrivingDataset(BaseDataset):
             DatasetKey.SCENE_TAGS: list(row[DatasetKey.SCENE_TAGS] or []),
             DatasetKey.SAMPLE_WEIGHT: float(row[DatasetKey.SAMPLE_WEIGHT] or 1.0),
             DatasetKey.CALIB: json.loads(_load_calib(row[DatasetKey.CLIP_URI])),
+            DatasetKey.CLIP_METADATA: (
+                json.loads(meta_str) if (meta_str := _load_metadata(row[DatasetKey.CLIP_URI])) else None
+            ),
             DatasetKey.RAW_GT_TRAJECTORY: np.asarray(row["gt_future_traj_ego"], dtype=np.float32).reshape(
                 self._t_pred, self._d_action
             ),
@@ -228,6 +235,8 @@ class AutoDrivingDataset(BaseDataset):
             gt_future_alon=_as_tensor(data.get(DatasetKey.FUTURE_TRAJECTORY_ALON)),
             gt_future_dyaw=_as_tensor(data.get(DatasetKey.FUTURE_TRAJECTORY_DYAW)),
             ego_current_state=_as_tensor(data.get(DatasetKey.EGO_CURRENT_STATE)),
+            obstacles_3d=_as_tensor(data.get(DatasetKey.OBSTACLES_3D)),
+            obstacles_mask=_as_tensor(data.get(DatasetKey.OBSTACLES_MASK)),
         )
 
     @property

@@ -74,6 +74,11 @@ preprocessor_chain:
         # cruises at a constant 8 m/s, so the (a_lon, dyaw) rollout cannot match
         # the GT xy here — keep the stage-6 gate off on the dummy.
         fde_check: "off"            # quoted: unquoted YAML `off` parses as a boolean
+        use_trapezoidal_dyaw: true
+    - name: ObstacleProcessor
+      kwargs:
+        max_obstacles: 64
+        tolerance_us: 100000
     - name: NavigationTextProcessor  # P4: folds topics/navigation.parquet at the anchor
       kwargs:
         use_navi_image: true
