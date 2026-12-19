@@ -12,7 +12,7 @@ from openwam.dataloader.preprocessors.navigation_text_processor import (
     NavigationTextProcessor,
 )
 
-T0 = 1_000_000_000
+T0 = 1_000_000
 
 
 def _clip(tmp_path, rows):
@@ -20,27 +20,27 @@ def _clip(tmp_path, rows):
     clip = tmp_path / "clipA"
     (clip / "topics").mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.table({
-        "timestamp_ns": [r[0] for r in rows],
+        "timestamp_us": [r[0] for r in rows],
         "instruction": [r[1] for r in rows],
         "cot_text": [r[2] for r in rows],
     }), clip / "topics" / "navigation.parquet")
     return str(clip)
 
 
-def _data(clip, anchor_ns, instruction="", cot=None):
+def _data(clip, anchor_us, instruction="", cot=None):
     return {
         DatasetKey.SAMPLE_ID: "s0",
         DatasetKey.CLIP_URI: clip,
-        DatasetKey.ANCHOR_TIMESTAMP_US: int(anchor_ns) // 1000,
+        DatasetKey.ANCHOR_TIMESTAMP_US: int(anchor_us),
         DatasetKey.NAV_INSTRUCTION: instruction,
         DatasetKey.COT_TEXT: cot,
     }
 
 
 def test_runtime_fold_overrides_index_column(tmp_path):
-    clip = _clip(tmp_path, [(T0, "go straight", ""), (T0 + 5_000_000_000, "merge onto the highway", "check mirrors")])
+    clip = _clip(tmp_path, [(T0, "go straight", ""), (T0 + 5_000_000, "merge onto the highway", "check mirrors")])
     proc = NavigationTextProcessor()
-    out = proc.process(_data(clip, T0 + 6_000_000_000, instruction="stale index text"))
+    out = proc.process(_data(clip, T0 + 6_000_000, instruction="stale index text"))
 
     assert out[DatasetKey.NAV_INSTRUCTION] == "merge onto the highway"
     assert out[DatasetKey.COT_TEXT] == "check mirrors"
@@ -48,7 +48,7 @@ def test_runtime_fold_overrides_index_column(tmp_path):
 
 
 def test_fallback_when_no_instruction_in_force(tmp_path):
-    clip = _clip(tmp_path, [(T0 + 5_000_000_000, "go straight", "")])
+    clip = _clip(tmp_path, [(T0 + 5_000_000, "go straight", "")])
     out = NavigationTextProcessor().process(_data(clip, T0))
     assert out[DatasetKey.NAV_TEXT_STR] == FALLBACK_NAV_TEXT
 

@@ -28,13 +28,14 @@ def test_skeleton_contains_fixed_head_memory_and_assistant():
     template = _proc(enable_random_shuffle=False).process(_data())[DatasetKey.PROMPT_TEMPLATE]
     assert template.startswith(SYSTEM_TEXT)
     assert MEMORY_TEXT in template
-    assert template.rstrip().endswith("<im_start>assistant\n<traj_start><traj_end>")
+    assert template.rstrip().endswith("<|im_start|>assistant\n<traj_start><traj_end>")
 
 
 def test_camera_segment_uses_token_lengths():
     template = _proc(enable_random_shuffle=False).process(_data())[DatasetKey.PROMPT_TEMPLATE]
     assert "Your past 4 frame multi-view images" in template
-    assert "<CAM_0:16>" in template and "<CAM_1:8>" in template
+    assert "<|vision_start|><CAM_0:16><|vision_end|>" in template
+    assert "<|vision_start|><CAM_1:8><|vision_end|>" in template
     assert "<cam_front_start>" in template and "<cam_rear_end>" in template
     assert "<cam_cam_front_start>" not in template  # no doubled prefix
 

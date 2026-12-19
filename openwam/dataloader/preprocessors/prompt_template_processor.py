@@ -32,8 +32,8 @@ from openwam.dataloader.preprocessors.constant import DatasetKey
 __all__ = ["PromptTemplateProcessor"]
 
 SYSTEM_TEXT = (
-    "<im_start>system\nYou are a helpful assistant.<im_end>\n"
-    "<im_start>user\nSuppose you are a self-driving car.\n"
+    "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n"
+    "<|im_start|>user\nSuppose you are a self-driving car.\n"
 )
 SUGGESTION_TEXT = (
     "Pay close attention to the surrounding environment, drive defensively and "
@@ -150,10 +150,10 @@ class PromptTemplateProcessor(BasePreprocessor):
 
         assistant = (
             f"Please predict the future {self.future_horizon_s:g} seconds accelerations with "
-            f"intervals of {self.prediction_interval_s:g} seconds.<im_end>\n"
-            "<im_start>assistant\n<traj_start><traj_end>"
+            f"intervals of {self.prediction_interval_s:g} seconds.<|im_end|>\n"
+            "<|im_start|>assistant\n<traj_start><traj_end>"
         )
-        parts = [SYSTEM_TEXT, *kept, suggestion, MEMORY_TEXT, assistant]
+        parts = [SYSTEM_TEXT, *kept, suggestion, assistant]
         data[DatasetKey.PROMPT_TEMPLATE] = "".join(
             part if part.endswith(("\n", " ")) else part + " " for part in parts if part
         )
@@ -192,20 +192,16 @@ class PromptTemplateProcessor(BasePreprocessor):
         cams = self._camera_keys(data)
         if not cams:
             return ""
-        token_lens = data.get(DatasetKey.IMAGE_TOKEN_LEN_BY_CAM) or {}
         parts = [
             f"Your past {self._num_frames(data)} frame multi-view images with intervals of "
             f"{self.frame_interval_s:g} seconds."
         ]
         for i, cam in enumerate(cams):
-            token_len = token_lens.get(cam)
-            marker = f"<CAM_{i}:{int(token_len)}>" if token_len is not None else f"<CAM_{i}>"
-            # e2e markers read ``<cam_front_start>``; camera ids here already carry
-            # the ``cam_`` prefix, so the tag stem drops it instead of doubling it.
             stem = cam[4:] if cam.startswith("cam_") else cam
             parts.append(
-                f"The {cam} camera infos are <cam_{stem}_start><vision_start>"
-                f"[{marker}<vision_end>]<cam_{stem}_end>."
+                f"The {cam} camera infos are <cam_{stem}_start>"
+                f"<|vision_start|><{cam}><|vision_end|>"
+                f"<cam_{stem}_end>."
             )
         return " ".join(parts)
 

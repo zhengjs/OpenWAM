@@ -81,7 +81,7 @@ class NavigationTextProcessor(BasePreprocessor):
 
         instruction = data.get(DatasetKey.NAV_INSTRUCTION, "") or ""
         if self.prefer_runtime_topic:
-            runtime = self._runtime_instruction(clip_uri, int(anchor_us) * 1000)
+            runtime = self._runtime_instruction(clip_uri, int(anchor_us))
             if runtime is not None:
                 instruction, cot = runtime
                 if instruction:
@@ -105,12 +105,12 @@ class NavigationTextProcessor(BasePreprocessor):
 
     # ----- helpers -----------------------------------------------------------------
 
-    def _runtime_instruction(self, clip_uri: str, anchor_ns: int):
+    def _runtime_instruction(self, clip_uri: str, anchor_us: int):
         table = ClipReader.instance().handle(clip_uri).navigation
         if table is None:
             logger.debug("navigation_text: %s has no navigation.parquet — using the index column", clip_uri)
             return None
-        ts = np.asarray(table.column("timestamp_ns").to_pylist(), dtype=np.int64)
+        ts = np.asarray(table.column("timestamp_us").to_pylist(), dtype=np.int64)
         order = np.argsort(ts)
         ts = ts[order]
         texts = [table.column("instruction")[int(i)].as_py() or "" for i in order]
@@ -119,7 +119,7 @@ class NavigationTextProcessor(BasePreprocessor):
             if "cot_text" in table.column_names
             else [""] * len(ts)
         )
-        instruction, cot = nearest_instruction(ts, texts, cots, anchor_ns)
+        instruction, cot = nearest_instruction(ts, texts, cots, anchor_us)
         return instruction or "", cot
 
     def _render(self, instruction: str) -> str:

@@ -26,13 +26,6 @@ preprocessor_chain:
     kwargs:
       lru_size: 4
 
-  - name: TopicSyncProcessor
-    kwargs:
-      # Query times = VideoDecodeProcessor.frame_timestamps_ns (one ego row per frame).
-      tolerance_us: null            # §12 O1: production defaults undecided
-      overflow: nearest
-      rot6d_source: null            # e.g. yaw_quat (must match ingest --rot6d-source)
-
   # ── P2: image geometry + training-only jitter (no normalization) ───────────
   - name: ImagePreprocessProcessor
     kwargs:
@@ -115,8 +108,3 @@ preprocessor_chain:
       tokenizer: null               # HF tokenizer name/path
       float_precision: 2
       fill_trajectory: false        # keep <traj_start><traj_end> model-side markers
-
-  # ── normalization of the state / xy-yaw trajectory block ────────────────────
-  - name: EgoStateProcessor
-    kwargs:
-      stats_path: ${dataloader.stats_path}

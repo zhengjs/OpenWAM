@@ -42,8 +42,7 @@ class DatasetKey:
     # ── Dataset-seeded or processor-produced: raw decoded slots ──────────────
     RAW_IMAGES = "raw_images"                    # {cam: [T,H,W,3] uint8} (multicam_decode)
     PROCESSED_IMAGES = "processed_images"        # {cam: [T,H,W,3] uint8} (image_preprocess)
-    RAW_EGO_HISTORY = "raw_ego_history"          # [T_hist, D_state] (topic_sync)
-    FRAME_TIMESTAMPS_NS = "frame_timestamps_ns"  # [T_obs] PTS stamps (multicam_decode)
+    FRAME_TIMESTAMPS_US = "frame_timestamps_us"  # [T_obs] PTS stamps in us (multicam_decode)
     RAW_GT_TRAJECTORY = "raw_gt_trajectory"            # [T_pred, D_action]
     RAW_TRAJECTORY_VALID_MASK = "raw_trajectory_valid_mask"  # [T_pred]
 

@@ -193,5 +193,5 @@ def test_validate_config_block_rejects_wrong_type():
 
 
 def test_processor_spec_defaults():
-    spec = ProcessorSpec(name="EgoStateProcessor")
+    spec = ProcessorSpec(name="TrajectoryProcessor")
     assert spec.kwargs == {}

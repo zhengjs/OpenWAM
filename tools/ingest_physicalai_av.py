@@ -157,44 +157,56 @@ def convert_clips(src_dir: Path, out_dir: Path, chunk: str = "0000", max_clips: 
                 raise FileNotFoundError(f"Missing camera MP4: {mp4_src}")
             _link_or_copy(mp4_src, clip_out / "cams" / f"{cam}.mp4")
 
-        # 2. Ego motion + Localization
+        # 2. Unified ego_state.parquet (timestamp_us)
         ego_tbl = _read_zipped_parquet(ego_zip, f"{cid}.egomotion.parquet")
         if ego_tbl is None:
             raise FileNotFoundError(f"Missing {cid}.egomotion.parquet in {ego_zip}")
-        ts_us = np.asarray(ego_tbl.column("timestamp").to_pylist(), dtype=np.int64)
-        order = np.argsort(ts_us)
-        ts_ns = (ts_us[order] - t0_us) * 1000
+        ts_raw = np.asarray(ego_tbl.column("timestamp").to_pylist(), dtype=np.int64)
+        order = np.argsort(ts_raw)
+        ts_us = ts_raw[order] - t0_us
         qx = np.asarray(ego_tbl.column("qx").to_pylist(), dtype=np.float64)[order]
         qy = np.asarray(ego_tbl.column("qy").to_pylist(), dtype=np.float64)[order]
         qz = np.asarray(ego_tbl.column("qz").to_pylist(), dtype=np.float64)[order]
         qw = np.asarray(ego_tbl.column("qw").to_pylist(), dtype=np.float64)[order]
         vx = np.asarray(ego_tbl.column("vx").to_pylist(), dtype=np.float64)[order]
         vy = np.asarray(ego_tbl.column("vy").to_pylist(), dtype=np.float64)[order]
+        vz = np.asarray(ego_tbl.column("vz").to_pylist(), dtype=np.float64)[order]
+        ax = np.asarray(ego_tbl.column("ax").to_pylist(), dtype=np.float64)[order]
+        ay = np.asarray(ego_tbl.column("ay").to_pylist(), dtype=np.float64)[order]
+        az = np.asarray(ego_tbl.column("az").to_pylist(), dtype=np.float64)[order]
+        curv = np.asarray(ego_tbl.column("curvature").to_pylist(), dtype=np.float64)[order]
         x = np.asarray(ego_tbl.column("x").to_pylist(), dtype=np.float64)[order]
         y = np.asarray(ego_tbl.column("y").to_pylist(), dtype=np.float64)[order]
+        z = np.asarray(ego_tbl.column("z").to_pylist(), dtype=np.float64)[order]
 
         speed = np.hypot(vx, vy)
         yaw = _quat_xyzw_to_yaw(qx, qy, qz, qw)
-        yaw_rate = np.gradient(np.unwrap(yaw), ts_ns / 1e9)
-        yaw_quat = np.stack([qw, qx, qy, qz], axis=1).astype(np.float32)
+        yaw_rate = np.gradient(np.unwrap(yaw), ts_us / 1e6)
+        a_lon = np.gradient(speed, ts_us / 1e6)
 
         pq.write_table(
             pa.table({
-                "timestamp_ns": ts_ns.tolist(),
-                "speed": speed.astype(np.float32).tolist(),
-                "yaw_rate": yaw_rate.astype(np.float32).tolist(),
-                "yaw_quat": yaw_quat.tolist(),
-            }),
-            str(clip_out / "topics" / "ego_motion.parquet"),
-        )
-        pq.write_table(
-            pa.table({
-                "timestamp_ns": ts_ns.tolist(),
+                "timestamp_us": ts_us.tolist(),
                 "x": x.tolist(),
                 "y": y.tolist(),
+                "z": z.tolist(),
+                "qw": qw.astype(np.float32).tolist(),
+                "qx": qx.astype(np.float32).tolist(),
+                "qy": qy.astype(np.float32).tolist(),
+                "qz": qz.astype(np.float32).tolist(),
                 "yaw": yaw.tolist(),
+                "vx": vx.astype(np.float32).tolist(),
+                "vy": vy.astype(np.float32).tolist(),
+                "vz": vz.astype(np.float32).tolist(),
+                "speed": speed.astype(np.float32).tolist(),
+                "ax": ax.astype(np.float32).tolist(),
+                "ay": ay.astype(np.float32).tolist(),
+                "az": az.astype(np.float32).tolist(),
+                "a_lon": a_lon.astype(np.float32).tolist(),
+                "yaw_rate": yaw_rate.astype(np.float32).tolist(),
+                "curvature": curv.astype(np.float32).tolist(),
             }),
-            str(clip_out / "topics" / "localization.parquet"),
+            str(clip_out / "topics" / "ego_state.parquet"),
         )
 
         # 3. Reasoning (optional OOD CoC events)
@@ -203,18 +215,18 @@ def convert_clips(src_dir: Path, out_dir: Path, chunk: str = "0000", max_clips: 
             r_ts, r_cluster, r_coc, r_feat, r_split = [], [], [], [], []
             for row in reason_rows[cid]:
                 for ev in json.loads(row["events"]):
-                    ev_ns = (int(ev["event_start_timestamp"]) - t0_us) * 1000
+                    ev_us = int(ev["event_start_timestamp"]) - t0_us
                     coc = str(ev.get("coc", ""))
-                    r_ts.append(ev_ns)
+                    r_ts.append(ev_us)
                     r_cluster.append(str(row.get("event_cluster", "")))
                     r_coc.append(coc)
                     r_feat.append(str(row.get("feature", "")))
                     r_split.append(str(row.get("split", "")))
-                    cot_events.append((ev_ns, coc))
+                    cot_events.append((ev_us, coc))
             if r_ts:
                 pq.write_table(
                     pa.table({
-                        "timestamp_ns": r_ts,
+                        "timestamp_us": r_ts,
                         "event_cluster": r_cluster,
                         "coc": r_coc,
                         "feature": r_feat,
@@ -227,17 +239,17 @@ def convert_clips(src_dir: Path, out_dir: Path, chunk: str = "0000", max_clips: 
         nav_sub = nav_all.filter(pc.equal(nav_all["clip_id"], cid))
         nav_rows = sorted(nav_sub.to_pylist(), key=lambda r: int(r["timestamp"]))
         if nav_rows:
-            nav_ts = [(int(r["timestamp"]) - t0_us) * 1000 for r in nav_rows]
+            nav_ts = [int(r["timestamp"]) - t0_us for r in nav_rows]
             nav_txt = [str(r["nav_text"] or "") for r in nav_rows]
         else:
             nav_ts, nav_txt = [0], [""]
         nav_cot = []
         for t in nav_ts:
-            matched = [c for ev_ns, c in cot_events if abs(ev_ns - t) <= 1_000_000_000]
+            matched = [c for ev_us, c in cot_events if abs(ev_us - t) <= 1_000_000]
             nav_cot.append(matched[0] if matched else "")
         pq.write_table(
             pa.table({
-                "timestamp_ns": nav_ts,
+                "timestamp_us": nav_ts,
                 "instruction": nav_txt,
                 "cot_text": nav_cot,
             }),
@@ -247,11 +259,11 @@ def convert_clips(src_dir: Path, out_dir: Path, chunk: str = "0000", max_clips: 
         # 5. 3D Obstacles
         obs_tbl = _read_zipped_parquet(obs_zip, f"{cid}.obstacle.offline.parquet")
         if obs_tbl is not None and obs_tbl.num_rows > 0:
-            obs_ts_us = np.asarray(obs_tbl.column("timestamp_us").to_pylist(), dtype=np.int64)
-            obs_ts_ns = (obs_ts_us - t0_us) * 1000
+            obs_ts_raw = np.asarray(obs_tbl.column("timestamp_us").to_pylist(), dtype=np.int64)
+            obs_ts_us = obs_ts_raw - t0_us
             pq.write_table(
                 pa.table({
-                    "timestamp_ns": obs_ts_ns.tolist(),
+                    "timestamp_us": obs_ts_us.tolist(),
                     "track_id": obs_tbl.column("track_id"),
                     "center_x": obs_tbl.column("center_x"),
                     "center_y": obs_tbl.column("center_y"),
@@ -354,8 +366,6 @@ def main() -> None:
         t_hist=1,
         dt_pred_us=args.dt_pred_us,
         frame_tol_us=args.frame_tol_us,
-        rot6d_source="yaw_quat",
-        interp="nearest",
         stats_mode="q99",
         write_lance=True,
     )

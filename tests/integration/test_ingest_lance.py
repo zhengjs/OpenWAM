@@ -50,10 +50,10 @@ def test_dry_run_writes_stats_and_reports_samples(storage):
 
     stats = json.loads((storage["root"] / "dataset_statistics.json").read_text())
     # speed + yaw_rate + rot6d(6) after the quat conversion
-    assert stats["D_state"] == 8
+    assert stats["D_state"] == 6
     assert (stats["T_hist"], stats["T_pred"], stats["D_action"]) == (1, 60, 3)
     for key in ("min", "max", "q01", "q99", "mean", "std"):
-        assert len(stats["ego_state"][key]) == 8
+        assert len(stats["ego_state"][key]) == 6
         assert len(stats["trajectory"][key]) == 3
 
 
@@ -95,7 +95,7 @@ def test_build_driving_index_writes_lance(storage):
     result = build_driving_index(
         storage["root"], "dsC", ["cam_front"],
         anchor_start_us=3_000_000, anchor_stride_us=7_000_000,
-        t_pred=60, dt_pred_us=100_000, rot6d_source="yaw_quat",
+        t_pred=60, dt_pred_us=100_000,
         write_lance=True,
     )
     uri = result["lance_uri"]
@@ -107,27 +107,27 @@ def test_build_driving_index_writes_lance(storage):
     assert len(row0["gt_future_traj_ego"]) == 180
 
 
-def test_ingest_state_stats_match_topic_sync(storage):
-    """ingest samples the ego state with the same rules as the runtime processor.
-
-    Anchors are offset by 0.5ms so they fall BETWEEN ego_motion rows (1 kHz), which
-    makes ``linear`` a real blend and not a row lookup.
-    """
+def test_ingest_state_stats_match_trajectory_processor(storage):
+    """ingest samples the local ego state with the same rules as TrajectoryProcessor."""
     from openwam.dataloader.preprocessors.constant import DatasetKey
-    from openwam.dataloader.preprocessors.topic_sync_processor import TopicSyncProcessor
+    from openwam.dataloader.preprocessors.trajectory_processor import TrajectoryProcessor
     from openwam.dataloader.utils.ingest import build_driving_index
 
-    means = {}
-    for interp in ("nearest", "linear"):
-        result = build_driving_index(
-            storage["root"], f"dsParity{interp}", ["cam_front"],
-            anchor_start_us=3_000_500, anchor_stride_us=7_000_000,
-            t_pred=60, dt_pred_us=100_000, rot6d_source="yaw_quat",
-            interp=interp, write_lance=False,
-        )
-        anchors_ns = np.array([row["anchor_timestamp_us"] * 1000 for row in result["rows"]], dtype=np.int64)
-        data = {DatasetKey.CLIP_URI: str(storage["clip"]), DatasetKey.FRAME_TIMESTAMPS_NS: anchors_ns}
-        history = TopicSyncProcessor(rot6d_source="yaw_quat", interp=interp).process(data)[DatasetKey.RAW_EGO_HISTORY]
-        means[interp] = np.asarray(result["stats"]["ego_state"]["mean"])
-        assert np.allclose(history.mean(axis=0), means[interp], atol=1e-5)
-    assert not np.allclose(means["nearest"], means["linear"])
+    result = build_driving_index(
+        storage["root"], "dsParity", ["cam_front"],
+        anchor_start_us=3_000_500, anchor_stride_us=7_000_000,
+        t_pred=60, dt_pred_us=100_000,
+        write_lance=False,
+    )
+    proc = TrajectoryProcessor(future_len=60, dt_pred_us=100_000, fde_check="off")
+    states = []
+    for row in result["rows"]:
+        a_us = np.array([row["anchor_timestamp_us"]], dtype=np.int64)
+        out = proc.process({
+            DatasetKey.CLIP_URI: str(storage["clip"]),
+            DatasetKey.ANCHOR_TIMESTAMP_US: int(row["anchor_timestamp_us"]),
+            DatasetKey.FRAME_TIMESTAMPS_US: a_us,
+        })
+        states.append(out[DatasetKey.EGO_STATE_TENSOR].numpy()[0])
+    mean_rt = np.stack(states, axis=0).mean(axis=0)
+    assert np.allclose(mean_rt, np.asarray(result["stats"]["ego_state"]["mean"]), atol=1e-5)

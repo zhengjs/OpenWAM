@@ -64,7 +64,6 @@ def list_registered_preprocessors() -> List[str]:
 
 
 def _register_builtins() -> None:
-    from openwam.dataloader.preprocessors.ego_state_processor import EgoStateProcessor
     from openwam.dataloader.preprocessors.image_preprocess_processor import ImagePreprocessProcessor
     from openwam.dataloader.preprocessors.lane_change_processor import LaneChangeProcessor
     from openwam.dataloader.preprocessors.multiview_image_processor import MultiViewImageProcessor
@@ -74,7 +73,6 @@ def _register_builtins() -> None:
     from openwam.dataloader.preprocessors.prompt_template_processor import PromptTemplateProcessor
     from openwam.dataloader.preprocessors.prompt_text_processor import PromptTextProcessor
     from openwam.dataloader.preprocessors.static_elem_processor import StaticElemProcessor
-    from openwam.dataloader.preprocessors.topic_sync_processor import TopicSyncProcessor
     from openwam.dataloader.preprocessors.trajectory_processor import TrajectoryProcessor
     from openwam.dataloader.preprocessors.vision_grid_processor import VisionGridProcessor
     from openwam.dataloader.preprocessors.vla_prompt_processor import VLAPromptTokenizeProcessor
@@ -82,7 +80,6 @@ def _register_builtins() -> None:
 
     # Keyed by class name, so the registry and the chain configs read the same.
     for cls in (
-        EgoStateProcessor,
         ImagePreprocessProcessor,
         LaneChangeProcessor,
         MultiViewImageProcessor,
@@ -92,7 +89,6 @@ def _register_builtins() -> None:
         PromptTemplateProcessor,
         PromptTextProcessor,
         StaticElemProcessor,
-        TopicSyncProcessor,
         TrajectoryProcessor,
         VLAPromptTokenizeProcessor,
         VideoDecodeProcessor,

@@ -34,7 +34,7 @@ class ObstacleProcessor(BasePreprocessor):
 
     def __init__(self, max_obstacles: int = 64, tolerance_us: int = 100_000):
         self.max_obstacles = max(1, int(max_obstacles))
-        self.tolerance_ns = int(tolerance_us) * 1000
+        self.tolerance_us = int(tolerance_us)
 
     def process(self, data: dict) -> dict:
         clip_uri = data[DatasetKey.CLIP_URI]
@@ -54,18 +54,18 @@ class ObstacleProcessor(BasePreprocessor):
             data[DatasetKey.OBSTACLE_CLASSES] = classes
             return data
 
-        ts_ns = np.asarray(table.column("timestamp_ns").to_pylist(), dtype=np.int64)
-        anchor_ns = int(anchor_us) * 1000
-        unique_ts = np.unique(ts_ns)
-        idx = int(np.argmin(np.abs(unique_ts - anchor_ns)))
+        ts_us = np.asarray(table.column("timestamp_us").to_pylist(), dtype=np.int64)
+        anchor_i = int(anchor_us)
+        unique_ts = np.unique(ts_us)
+        idx = int(np.argmin(np.abs(unique_ts - anchor_i)))
         nearest_ts = int(unique_ts[idx])
-        if abs(nearest_ts - anchor_ns) > self.tolerance_ns:
+        if abs(nearest_ts - anchor_i) > self.tolerance_us:
             data[DatasetKey.OBSTACLES_3D] = boxes
             data[DatasetKey.OBSTACLES_MASK] = mask
             data[DatasetKey.OBSTACLE_CLASSES] = classes
             return data
 
-        sel = np.nonzero(ts_ns == nearest_ts)[0]
+        sel = np.nonzero(ts_us == nearest_ts)[0]
         cx = np.asarray(table.column("center_x").to_pylist(), dtype=np.float32)[sel]
         cy = np.asarray(table.column("center_y").to_pylist(), dtype=np.float32)[sel]
         cz = np.asarray(table.column("center_z").to_pylist(), dtype=np.float32)[sel]

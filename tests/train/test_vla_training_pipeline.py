@@ -33,9 +33,9 @@ def test_dummy_dataset_auto_generates_storage_and_stats(tmp_path):
     assert (storage / "raw_clips").is_dir()
     assert Path(ds.stats_path).is_file()
     stats = json.loads(Path(ds.stats_path).read_text())
-    # Real ingest over the 30s clip: 6s@10Hz future (T_pred 60), D_state 8
-    # (speed + yaw_rate + rot6d), ego stats sampled at the anchor (T_hist 1).
-    assert stats["T_hist"] == 1 and stats["T_pred"] == 60 and stats["D_state"] == 8
+    # Real ingest over the 30s clip: 6s@10Hz future (T_pred 60), D_state 6
+    # (dx_ego, dy_ego, dyaw, speed, a_lon, yaw_rate), ego stats sampled at the anchor (T_hist 1).
+    assert stats["T_hist"] == 1 and stats["T_pred"] == 60 and stats["D_state"] == 6
 
 
 def test_track_b_stats_checkpoint_copy_and_verify(tmp_path):
@@ -306,16 +306,19 @@ def test_trainer_iter_mixture_and_resume_with_weight_annealing(tmp_path, tiny_qw
             overrides=["+experiment=vla_physicalai_smoke"],
         )
 
-    dl_cfg = dict(cfg.dataloader)
+    dl_cfg = OmegaConf.to_container(cfg.dataloader, resolve=False)
     dl_cfg["dataset_dir"] = str(tmp_path / "storage_a")
     dl_cfg["stats_path"] = str(tmp_path / "storage_a" / "dataset_statistics.json")
-    ds_dummy = build_dataset(dl_cfg, split="train")
+    for step in dl_cfg["preprocessor_chain"]["chain"]:
+        if step["name"] == "TrajectoryProcessor":
+            step["kwargs"]["stats_path"] = dl_cfg["stats_path"]
+    ds_dummy = build_dataset(OmegaConf.create(dl_cfg), split="train")
 
     pa_cfg = OmegaConf.to_container(cfg_pa.dataloader, resolve=True)
     pa_cfg["dataset_dir"] = str(PROJECT_ROOT / "data" / "physicalai_av_lance")
     pa_cfg["stats_path"] = str(PROJECT_ROOT / "data" / "physicalai_av_lance" / "dataset_statistics.json")
     for step in pa_cfg["preprocessor_chain"]["chain"]:
-        if step["name"] in ("TrajectoryProcessor", "EgoStateProcessor"):
+        if step["name"] == "TrajectoryProcessor":
             step["kwargs"]["stats_path"] = pa_cfg["stats_path"]
     ds_pa = build_dataset(OmegaConf.create(pa_cfg), split="train")
 

@@ -13,7 +13,7 @@ defaults:
 model:
   architecture:
     action_dim: 3                   # == dummy stats D_action
-    state_dim: 8                    # == dummy stats D_state (speed + yaw_rate + rot6d)
+    state_dim: 6                    # == dummy stats D_state
 
 training:
   batch_size: 1

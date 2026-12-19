@@ -55,6 +55,8 @@ def chain_from_yaml(rel_path: str, root: Path, stats: Path) -> PreprocessorChain
     resolved = OmegaConf.to_container(OmegaConf.merge(parent, cfg), resolve=True)
     # driving_default.yaml IS the chain block; the dataset configs nest it.
     block = resolved.get("preprocessor_chain") or {"chain": resolved["chain"]}
+    if isinstance(block, list):
+        block = {"chain": block}
     return validate_config_block(block, PreprocessorChainConfig)
 
 
@@ -87,8 +89,8 @@ def test_chain_produces_complete_pipeline_context(storage):
     assert ctx.pixel_values is not None and ctx.pixel_values_by_cam is None
     assert tuple(ctx.pixel_values.shape) == (4, 3, 96, 128)
 
-    # ego state through topic_sync + ego_state (speed + yaw_rate + rot6d = 8).
-    assert tuple(ctx.ego_state_tensor.shape) == (4, 8)
+    # unified local ego_state (dx_ego, dy_ego, dyaw, speed, a_lon, yaw_rate = 6).
+    assert tuple(ctx.ego_state_tensor.shape) == (4, 6)
 
     # xy / yaw block still normalized by the existing `trajectory` stats block.
     assert tuple(ctx.gt_trajectory_norm.shape) == (60, 3)
@@ -130,13 +132,12 @@ def test_runtime_trajectory_matches_lance_precomputed_gt(storage):
     existing ego_state normalization stay valid."""
     baseline_chain = PreprocessorChainConfig(chain=[
         ProcessorSpec(name="VideoDecodeProcessor", kwargs={"history_offsets": [-3, -6, -9]}),
-        ProcessorSpec(name="TopicSyncProcessor", kwargs={"rot6d_source": "yaw_quat"}),
+        ProcessorSpec(name="TrajectoryProcessor", kwargs={"stats_path": str(storage["stats"]), "fde_check": "off"}),
         ProcessorSpec(name="MultiViewImageProcessor", kwargs={
             "mode": "wam_canvas",
             "camera_layout": ["cam_front", "cam_front_left", "cam_rear"],
             "canvas_size": [96, 128],
         }),
-        ProcessorSpec(name="EgoStateProcessor", kwargs={"stats_path": str(storage["stats"])}),
     ])
     baseline = AutoDrivingDataset(
         lance_uri=str(storage["root"] / "lance_indices" / f"{DATASET_NAME}.lance"),
@@ -150,8 +151,7 @@ def test_runtime_trajectory_matches_lance_precomputed_gt(storage):
         runtime, lance = storage["ds"][idx], baseline[idx]
         assert torch.equal(runtime.gt_trajectory_norm, lance.gt_trajectory_norm), idx
         assert torch.equal(runtime.trajectory_mask, lance.trajectory_mask), idx
-        # the runtime channels are present only on the new chain
-        assert lance.gt_future_alon is None and runtime.gt_future_alon is not None
+        assert runtime.gt_future_alon is not None and lance.gt_future_alon is not None
 
 
 # ------------------------------------------------------ topic degradation ----
@@ -166,8 +166,7 @@ def _stripped_clip(storage, name: str = "clipA_no_nav") -> Path:
         (dst / "cams").mkdir(exist_ok=True)
         shutil.copy(mp4, dst / "cams" / mp4.name)
     shutil.copy(src / "calib.json", dst / "calib.json")
-    for topic in ("ego_motion.parquet", "localization.parquet"):
-        shutil.copy(src / "topics" / topic, dst / "topics" / topic)
+    shutil.copy(src / "topics" / "ego_state.parquet", dst / "topics" / "ego_state.parquet")
     return dst
 
 
@@ -202,14 +201,13 @@ def test_missing_optional_topics_degrade_without_breaking_the_prompt(storage):
 def test_shipped_configs_build_their_chain(storage, rel_path):
     chain = chain_from_yaml(rel_path, storage["root"], storage["stats"])
     pipeline = PreProcessorPipeline.from_config(chain)
-    assert len(pipeline) == len(chain.chain) >= 12
+    assert len(pipeline) == len(chain.chain) >= 10
 
     infer = PreProcessorPipeline.from_config(chain, training=False)
     infer_names = {type(p).__name__ for p in infer.preprocessors}
     # training-only read stages are dropped on the inference path
     assert not infer_names & {
-        "VideoDecodeProcessor", "TopicSyncProcessor",
-        "TrajectoryProcessor", "NavigationTextProcessor",
+        "VideoDecodeProcessor", "NavigationTextProcessor",
     }
 
 
@@ -231,27 +229,28 @@ def test_vla_config_runs_end_to_end(storage):
 
 
 def _consistent_clip(root: Path, name: str = "clipC", n_loc: int = 120,
-                     loc_hz: int = 10, speed: float = 8.0):
-    """Topics-only clip whose ego_motion speed AGREES with the localization."""
+                     loc_hz: int = 100, speed: float = 8.0):
+    """Topics-only clip whose ego_state speed AGREES with positions."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
     clip = root / "raw_clips" / name
     (clip / "topics").mkdir(parents=True)
-    t0 = 1_700_000_000_000_000_000
-    ts = t0 + (1_000_000_000 // loc_hz) * np.arange(n_loc, dtype=np.int64)
-    t_s = (ts - t0) / 1e9
+    t0 = 1_700_000_000_000_000
+    n_pts = 1200
+    ts = t0 + 10_000 * np.arange(n_pts, dtype=np.int64)
+    t_s = (ts - t0) / 1e6
     pq.write_table(
-        pa.table({"timestamp_ns": ts, "x": speed * t_s,
-                  "y": np.zeros(n_loc), "yaw": np.zeros(n_loc)}),
-        clip / "topics" / "localization.parquet",
-    )
-    ego_ts = t0 + 1_000_000 * np.arange(n_loc * (1000 // loc_hz), dtype=np.int64)  # 1 kHz
-    pq.write_table(
-        pa.table({"timestamp_ns": ego_ts,
-                  "speed": np.full(len(ego_ts), speed),
-                  "yaw_rate": np.zeros(len(ego_ts))}),
-        clip / "topics" / "ego_motion.parquet",
+        pa.table({
+            "timestamp_us": ts,
+            "x": speed * t_s,
+            "y": np.zeros(n_pts),
+            "yaw": np.zeros(n_pts),
+            "speed": np.full(n_pts, speed, dtype=np.float32),
+            "a_lon": np.zeros(n_pts, dtype=np.float32),
+            "yaw_rate": np.zeros(n_pts, dtype=np.float32),
+        }),
+        clip / "topics" / "ego_state.parquet",
     )
     (clip / "calib.json").write_text(json.dumps({"cameras": {}}), encoding="utf-8")
     return clip, t0
@@ -266,7 +265,7 @@ def test_stage6_gate_holds_on_a_consistent_clip(storage):
     )
     out = proc.process({
         DatasetKey.CLIP_URI: str(clip),
-        DatasetKey.ANCHOR_TIMESTAMP_US: int(t0) // 1000 + 2_000_000,  # 2s in
+        DatasetKey.ANCHOR_TIMESTAMP_US: int(t0) + 2_000_000,  # 2s in
     })
 
     future_xy = out[DatasetKey.FUTURE_TRAJECTORY]

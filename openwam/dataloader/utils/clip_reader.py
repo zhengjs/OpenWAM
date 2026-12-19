@@ -45,7 +45,7 @@ class ClipHandle:
         self._containers: Dict[str, "av.container.InputContainer"] = {}
         self._streams: Dict[str, "av.video.stream.VideoStream"] = {}
         self._frame_ts: Dict[str, np.ndarray] = {}
-        self._ego_motion = None  # lazy parquet
+        self._ego_state = None  # lazy parquet
         self._topics: Dict[str, object] = {}  # lazy parquet, None when the file is absent
         self._calib = None  # lazy json
 
@@ -90,36 +90,33 @@ class ClipHandle:
             )
         return [out[int(i)] for i in indices]
 
-    def frame_timestamps_ns(self, cam: str) -> np.ndarray:
-        """PTS-derived per-frame timestamps (int64 ns); demux-only (no pixel
-        decode), cached per camera (PTS IS the exposure timestamp, spec §4.1)."""
+    def frame_timestamps_us(self, cam: str) -> np.ndarray:
+        """PTS-derived per-frame timestamps (int64 us); demux-only (no pixel
+        decode), cached per camera."""
         cached = self._frame_ts.get(cam)
         if cached is not None:
             return cached
         import av
 
         container, stream = self._open_cam(cam)
-        time_base = stream.time_base
+        time_base = float(stream.time_base)
         container.seek(0, stream=stream)
         pts_list = [pkt.pts for pkt in container.demux(stream) if pkt.pts is not None]
-        # Demux yields packets in bitstream order; sort restores presentation
-        # order (what decode output and read_frames indices follow) even when
-        # the stream contains B-frames.
         pts_list.sort()
-        ts = (np.asarray(pts_list, dtype=np.int64) * time_base * 1e9).astype(np.int64)
+        ts = np.round(np.asarray(pts_list, dtype=np.float64) * time_base * 1e6).astype(np.int64)
         self._frame_ts[cam] = ts
         return ts
 
     # ----- topics / calib --------------------------------------------------------
 
     @property
-    def ego_motion(self):
-        """``topics/ego_motion.parquet`` as a pyarrow Table (read-once, cached)."""
-        if self._ego_motion is None:
+    def ego_state(self):
+        """``topics/ego_state.parquet`` as a pyarrow Table (read-once, cached)."""
+        if self._ego_state is None:
             import pyarrow.parquet as pq
 
-            self._ego_motion = pq.read_table(self.clip_uri / "topics" / "ego_motion.parquet")
-        return self._ego_motion
+            self._ego_state = pq.read_table(self.clip_uri / "topics" / "ego_state.parquet")
+        return self._ego_state
 
     def _topic(self, name: str):
         """``topics/<name>.parquet`` read-once and cached; ``None`` when absent.
@@ -139,13 +136,8 @@ class ClipHandle:
         return self._topics[name]
 
     @property
-    def localization(self):
-        """``topics/localization.parquet`` (timestamp_ns, x, y, yaw) or ``None``."""
-        return self._topic("localization")
-
-    @property
     def navigation(self):
-        """``topics/navigation.parquet`` (timestamp_ns, instruction[, cot_text]) or ``None``."""
+        """``topics/navigation.parquet`` (timestamp_us, instruction[, cot_text]) or ``None``."""
         return self._topic("navigation")
 
     @property

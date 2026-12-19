@@ -107,8 +107,8 @@ class PreProcessorPipeline:
             DatasetKey.CAM_FRAME_OFFSETS, DatasetKey.SOURCE_NAME,
             DatasetKey.NAV_INSTRUCTION, DatasetKey.COT_TEXT, DatasetKey.SCENE_TAGS,
             DatasetKey.SAMPLE_WEIGHT, DatasetKey.CALIB, DatasetKey.VIDEO_MASK,
-            DatasetKey.RAW_IMAGES, DatasetKey.RAW_EGO_HISTORY,
-            DatasetKey.FRAME_TIMESTAMPS_NS, DatasetKey.RAW_GT_TRAJECTORY,
+            DatasetKey.RAW_IMAGES,
+            DatasetKey.FRAME_TIMESTAMPS_US, DatasetKey.RAW_GT_TRAJECTORY,
             DatasetKey.RAW_TRAJECTORY_VALID_MASK,
             # Optional index columns: absent rows seed ``None`` (the consuming
             # stage degrades), so they count as available for chain validation.

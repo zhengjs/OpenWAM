@@ -86,45 +86,68 @@ def build_synthetic_clip(root: Path, n_frames: int = 300, fps: int = 10) -> dict
             container.mux(packet)
         container.close()
 
-    # Align the topic timeline to the ACTUAL video PTS timeline (encoders may
-    # rescale the timebase).
+    # Align the topic timeline to the ACTUAL video PTS timeline in microseconds.
     probe = av.open(str(clip / "cams" / "cam_front.mp4"))
     vstream = probe.streams.video[0]
-    pts_ns = (np.asarray([f.pts for f in probe.decode(vstream)]) * float(vstream.time_base) * 1e9).astype(np.int64)
+    pts_us = np.round(
+        np.asarray([f.pts for f in probe.decode(vstream)], dtype=np.float64) * float(vstream.time_base) * 1e6
+    ).astype(np.int64)
     probe.close()
-    t0 = int(pts_ns[0])
-    duration_ns = int(pts_ns[-1] - pts_ns[0])
+    t0 = int(pts_us[0])
+    duration_us = int(pts_us[-1] - pts_us[0])
 
-    # ego_motion: 1 kHz across the clip (speed ramps 0->10 m/s, constant yaw
-    # rate, identity heading quaternion -> topic_sync's rot6d block is stable).
-    ts = t0 + np.arange(0, duration_ns + 1_000_000, 1_000_000, dtype=np.int64)
-    pq.write_table(pa.table({
-        "timestamp_ns": ts.tolist(),
-        "speed": np.linspace(0, 10, len(ts)).tolist(),
-        "yaw_rate": np.full(len(ts), 0.05).tolist(),
-        "yaw_quat": [[1.0, 0.0, 0.0, 0.0]] * len(ts),
-    }), str(clip / "topics" / "ego_motion.parquet"))
-
-    # localization: 10 Hz spanning the clip PLUS a 1s margin so the LAST
-    # keyframe's full future horizon (anchor + t_pred*dt) stays inside the
-    # table (valid_mask all 1). Straight cruise at ~8 m/s with a slight lateral
-    # and heading wiggle so ingest projects a non-zero, non-degenerate
-    # ego-frame trajectory (dy / dyaw columns are not constant).
-    loc_step_ns = 100_000_000
-    loc_span_ns = duration_ns + 1_000_000_000
-    loc_ts = t0 + np.arange(0, loc_span_ns, loc_step_ns, dtype=np.int64)
-    t_sec = (loc_ts - t0) / 1e9
-    pq.write_table(pa.table({
-        "timestamp_ns": loc_ts.tolist(),
-        "x": (8.0 * t_sec).tolist(),
-        "y": (0.5 * np.sin(0.2 * t_sec)).tolist(),
-        "yaw": (0.03 * np.sin(0.2 * t_sec)).tolist(),
-    }), str(clip / "topics" / "localization.parquet"))
+    # Unified ego_state.parquet: 100 Hz spanning the clip PLUS a 1s margin so
+    # the LAST keyframe's full future horizon stays inside the table.
+    step_us = 10_000
+    span_us = duration_us + 1_000_000
+    ts_us = t0 + np.arange(0, span_us + step_us, step_us, dtype=np.int64)
+    t_sec = (ts_us - t0) / 1e6
+    x = 8.0 * t_sec
+    y = 0.5 * np.sin(0.2 * t_sec)
+    yaw = 0.03 * np.sin(0.2 * t_sec)
+    vx = np.full(len(ts_us), 8.0, dtype=np.float32)
+    vy = (0.1 * np.cos(0.2 * t_sec)).astype(np.float32)
+    vz = np.zeros(len(ts_us), dtype=np.float32)
+    speed = np.hypot(vx, vy).astype(np.float32)
+    ax = np.zeros(len(ts_us), dtype=np.float32)
+    ay = (-0.02 * np.sin(0.2 * t_sec)).astype(np.float32)
+    az = np.zeros(len(ts_us), dtype=np.float32)
+    a_lon = np.zeros(len(ts_us), dtype=np.float32)
+    yaw_rate = (0.006 * np.cos(0.2 * t_sec)).astype(np.float32)
+    curv = (yaw_rate / np.maximum(1.0, speed)).astype(np.float32)
+    qw = np.cos(yaw / 2.0).astype(np.float32)
+    qx = np.zeros(len(ts_us), dtype=np.float32)
+    qy = np.zeros(len(ts_us), dtype=np.float32)
+    qz = np.sin(yaw / 2.0).astype(np.float32)
+    pq.write_table(
+        pa.table({
+            "timestamp_us": ts_us.tolist(),
+            "x": x.tolist(),
+            "y": y.tolist(),
+            "z": np.zeros(len(ts_us)).tolist(),
+            "qw": qw.tolist(),
+            "qx": qx.tolist(),
+            "qy": qy.tolist(),
+            "qz": qz.tolist(),
+            "yaw": yaw.tolist(),
+            "vx": vx.tolist(),
+            "vy": vy.tolist(),
+            "vz": vz.tolist(),
+            "speed": speed.tolist(),
+            "ax": ax.tolist(),
+            "ay": ay.tolist(),
+            "az": az.tolist(),
+            "a_lon": a_lon.tolist(),
+            "yaw_rate": yaw_rate.tolist(),
+            "curvature": curv.tolist(),
+        }),
+        str(clip / "topics" / "ego_state.parquet"),
+    )
 
     # navigation: two instructions covering the timeline (nearest-in-force fold).
-    mid_ns = t0 + duration_ns // 2
+    mid_us = t0 + duration_us // 2
     pq.write_table(pa.table({
-        "timestamp_ns": [t0, int(mid_ns)],
+        "timestamp_us": [t0, int(mid_us)],
         "instruction": ["go straight", "merge onto the highway"],
         "cot_text": ["", "check mirrors, signal, then merge"],
     }), str(clip / "topics" / "navigation.parquet"))
@@ -141,4 +164,4 @@ def build_synthetic_clip(root: Path, n_frames: int = 300, fps: int = 10) -> dict
         }
     (clip / "calib.json").write_text(json.dumps(calib), encoding="utf-8")
 
-    return {"root": root, "clip": clip, "ts": ts, "t0": t0}
+    return {"root": root, "clip": clip, "ts": ts_us, "t0": t0}

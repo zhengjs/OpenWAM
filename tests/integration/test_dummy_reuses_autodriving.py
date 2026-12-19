@@ -32,8 +32,7 @@ def setup(tmp_path_factory):
     stats = root / "dataset_statistics.json"
     chain = PreprocessorChainConfig(chain=[
         ProcessorSpec(name="VideoDecodeProcessor", kwargs={"history_offsets": [-3, -6, -9]}),
-        ProcessorSpec(name="TopicSyncProcessor", kwargs={"rot6d_source": "yaw_quat"}),
-        ProcessorSpec(name="EgoStateProcessor", kwargs={"stats_path": str(stats)}),
+        ProcessorSpec(name="TrajectoryProcessor", kwargs={"stats_path": str(stats), "fde_check": "off"}),
         ProcessorSpec(name="MultiViewImageProcessor", kwargs={"mode": "standard_tensor"}),
     ])
     ds = DummyDrivingDataset(
@@ -68,7 +67,7 @@ def test_bootstrap_writes_real_lance_index_and_stats(setup):
 def test_stats_are_real_and_consistent(setup):
     _, stats, ds = setup
     s = json.loads(stats.read_text())
-    assert s["T_pred"] == 60 and s["D_action"] == 3 and s["D_state"] == 8
+    assert s["T_pred"] == 60 and s["D_action"] == 3 and s["D_state"] == 6
     assert ds.action_dim == 3
     # gt-width validation in AutoDrivingDataset.__init__ already passed; the
     # trajectory stats are genuinely computed (non-degenerate dx column).
@@ -86,7 +85,7 @@ def test_getitem_runs_production_path_with_real_gt_and_4_frames(setup):
         assert tensor.shape[0] == 4  # T = 1 + len(history_offsets)
 
     # ego history [T=4, D_state=8] through the inherited topic_sync+ego_state.
-    assert tuple(ctx.ego_state_tensor.shape) == (4, 8)
+    assert tuple(ctx.ego_state_tensor.shape) == (4, 6)
 
     # Real projected future trajectory [T_pred=60, D_action=3], fully valid and
     # NOT all-zero (genuine localization projection, unlike the old zero stub).

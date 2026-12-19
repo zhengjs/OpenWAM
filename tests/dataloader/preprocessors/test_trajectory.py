@@ -17,54 +17,54 @@ from openwam.dataloader.preprocessors.constant import DatasetKey
 from openwam.dataloader.preprocessors.trajectory_processor import TrajectoryProcessor
 from openwam.dataloader.utils.ingest import gt_future_traj_ego
 
-T0 = 1_000_000_000  # ns
+T0 = 1_000_000      # us (1 s)
 DT_US = 100_000     # 0.1 s nominal step
 
 
-def _write_clip(tmp_path, *, loc_ts=None, x=None, y=None, yaw=None,
-                ego_ts=None, speed=None, yaw_rate=None, accel=None):
-    """Topics-only clip dir (no video: the trajectory stage never decodes)."""
+def _write_clip(tmp_path, *, ts_us=None, x=None, y=None, yaw=None,
+                speed=None, yaw_rate=None, accel=None, ax=None, ay=None):
+    """Topics-only clip dir with unified ``topics/ego_state.parquet``."""
     clip = tmp_path / "clipA"
     (clip / "topics").mkdir(parents=True, exist_ok=True)
-    if loc_ts is not None:
-        pq.write_table(pa.table({
-            "timestamp_ns": np.asarray(loc_ts, dtype=np.int64).tolist(),
-            "x": np.asarray(x, dtype=np.float64).tolist(),
-            "y": np.asarray(y, dtype=np.float64).tolist(),
-            "yaw": np.asarray(yaw, dtype=np.float64).tolist(),
-        }), clip / "topics" / "localization.parquet")
+    n = len(ts_us)
     columns = {
-        "timestamp_ns": np.asarray(ego_ts, dtype=np.int64).tolist(),
-        "speed": np.asarray(speed, dtype=np.float64).tolist(),
-        "yaw_rate": np.asarray(yaw_rate, dtype=np.float64).tolist(),
+        "timestamp_us": np.asarray(ts_us, dtype=np.int64).tolist(),
+        "x": np.asarray(x, dtype=np.float64).tolist(),
+        "y": np.asarray(y, dtype=np.float64).tolist(),
+        "yaw": np.asarray(yaw, dtype=np.float64).tolist(),
+        "speed": np.asarray(speed, dtype=np.float32).tolist(),
+        "yaw_rate": np.asarray(yaw_rate, dtype=np.float32).tolist(),
     }
     if accel is not None:
-        columns["accel_lon"] = np.asarray(accel, dtype=np.float64).tolist()
-    pq.write_table(pa.table(columns), clip / "topics" / "ego_motion.parquet")
+        columns["accel_lon"] = np.asarray(accel, dtype=np.float32).tolist()
+    else:
+        columns["a_lon"] = np.zeros(n, dtype=np.float32).tolist()
+    if ax is not None and ay is not None:
+        columns["ax"] = np.asarray(ax, dtype=np.float32).tolist()
+        columns["ay"] = np.asarray(ay, dtype=np.float32).tolist()
+    pq.write_table(pa.table(columns), clip / "topics" / "ego_state.parquet")
     return str(clip)
 
 
 def _straight_clip(tmp_path, *, yaw0=0.0, speed=2.0, yaw_rate=0.0, accel_slope=0.0,
-                    loc_hz=10, seconds=6.0):
+                    loc_hz=100, seconds=6.0):
     """Straight world path at ``speed`` m/s along the ``yaw0`` heading."""
-    loc_ts = T0 + np.arange(0, int(seconds * loc_hz) + 1) * (1_000_000_000 // loc_hz)
-    t = (loc_ts - T0) / 1e9
+    ts_us = T0 + np.arange(0, int(seconds * loc_hz) + 1) * (1_000_000 // loc_hz)
+    t = (ts_us - T0) / 1e6
     x = speed * t * np.cos(yaw0)
     y = speed * t * np.sin(yaw0)
-    yaw = np.full(len(loc_ts), yaw0)
-    ego_ts = T0 + np.arange(0, int(seconds * 100) + 1) * 10_000_000  # 100 Hz
-    te = (ego_ts - T0) / 1e9
+    yaw = np.full(len(ts_us), yaw0)
     return _write_clip(
-        tmp_path, loc_ts=loc_ts, x=x, y=y, yaw=yaw,
-        ego_ts=ego_ts, speed=speed + accel_slope * te, yaw_rate=np.full(len(ego_ts), yaw_rate),
-    ), loc_ts
+        tmp_path, ts_us=ts_us, x=x, y=y, yaw=yaw,
+        speed=speed + accel_slope * t, yaw_rate=np.full(len(ts_us), yaw_rate),
+    ), ts_us
 
 
-def _data(clip, anchor_ns, horizon=10, seed_gt=True):
+def _data(clip, anchor_us, horizon=10, seed_gt=True):
     data = {
         DatasetKey.SAMPLE_ID: "s0",
         DatasetKey.CLIP_URI: clip,
-        DatasetKey.ANCHOR_TIMESTAMP_US: int(anchor_ns) // 1000,
+        DatasetKey.ANCHOR_TIMESTAMP_US: int(anchor_us),
     }
     if seed_gt:
         data[DatasetKey.RAW_GT_TRAJECTORY] = np.full((horizon, 3), 7.0, dtype=np.float32)
@@ -72,13 +72,13 @@ def _data(clip, anchor_ns, horizon=10, seed_gt=True):
     return data
 
 
-ANCHOR_NS = T0 + 1_000_000_000  # 1 s into the clip
+ANCHOR_US = T0 + 1_000_000  # 1 s into the clip
 
 
 def test_channels_and_ego_frame_transform(tmp_path):
     clip, _ = _straight_clip(tmp_path, speed=2.0)
     proc = TrajectoryProcessor(future_len=10, past_len=1, dt_pred_us=DT_US, fde_check="off")
-    out = proc.process(_data(clip, ANCHOR_NS))
+    out = proc.process(_data(clip, ANCHOR_US))
 
     # straight world motion at 2 m/s, heading 0 -> ego dx = 0.2 * k, dy = 0
     np.testing.assert_allclose(out[DatasetKey.FUTURE_TRAJECTORY][:, 0], 0.2 * np.arange(1, 11), atol=1e-5)
@@ -112,20 +112,20 @@ def test_rotated_anchor_frame(tmp_path):
     """A world path along +y with yaw0 = pi/2 must land on the ego +x axis."""
     clip, _ = _straight_clip(tmp_path, yaw0=np.pi / 2, speed=2.0)
     proc = TrajectoryProcessor(future_len=5, dt_pred_us=DT_US, fde_check="off")
-    out = proc.process(_data(clip, ANCHOR_NS, horizon=5))
+    out = proc.process(_data(clip, ANCHOR_US, horizon=5))
     np.testing.assert_allclose(out[DatasetKey.FUTURE_TRAJECTORY][:, 0], 0.2 * np.arange(1, 6), atol=1e-5)
     np.testing.assert_allclose(out[DatasetKey.FUTURE_TRAJECTORY][:, 1], 0.0, atol=1e-5)
     # relative yaw is zero -> vxvy stays on the ego x axis
     np.testing.assert_allclose(out[DatasetKey.FUTURE_TRAJECTORY_VXVY][:, 0], 2.0, atol=1e-5)
 
 
-def test_kinematic_channels_from_ego_motion(tmp_path):
+def test_kinematic_channels_from_ego_state(tmp_path):
     clip, _ = _straight_clip(tmp_path, speed=2.0, yaw_rate=0.1, accel_slope=0.5)
     proc = TrajectoryProcessor(future_len=5, dt_pred_us=DT_US, fde_check="off",
-                               kappa_upsample_ratio=10)
-    out = proc.process(_data(clip, ANCHOR_NS, horizon=5))
+                               accel_source="diff", kappa_upsample_ratio=10)
+    out = proc.process(_data(clip, ANCHOR_US, horizon=5))
 
-    # a_lon comes from differencing the SAMPLED speed (no accel column present)
+    # a_lon comes from differencing the SAMPLED speed
     np.testing.assert_allclose(out[DatasetKey.FUTURE_TRAJECTORY_ALON], 0.5, atol=1e-4)
     # dyaw is the RAW yaw rate (never recovered from kappa * v)
     np.testing.assert_allclose(out[DatasetKey.FUTURE_TRAJECTORY_DYAW], 0.1, atol=1e-6)
@@ -136,25 +136,26 @@ def test_kinematic_channels_from_ego_motion(tmp_path):
 
 
 def test_accel_column_preferred_when_present(tmp_path):
-    loc_ts = T0 + np.arange(0, 61) * 100_000_000
-    t = (loc_ts - T0) / 1e9
-    ego_ts = T0 + np.arange(0, 601) * 10_000_000
+    ts_us = T0 + np.arange(0, 601) * 10_000
+    t = (ts_us - T0) / 1e6
     clip = _write_clip(
-        tmp_path, loc_ts=loc_ts, x=2.0 * t, y=np.zeros_like(t), yaw=np.zeros_like(t),
-        ego_ts=ego_ts, speed=np.full(len(ego_ts), 2.0), yaw_rate=np.zeros(len(ego_ts)),
-        accel=np.full(len(ego_ts), 1.25),
+        tmp_path, ts_us=ts_us, x=2.0 * t, y=np.zeros_like(t), yaw=np.zeros_like(t),
+        speed=np.full(len(ts_us), 2.0), yaw_rate=np.zeros(len(ts_us)),
+        accel=np.full(len(ts_us), 1.25),
     )
     proc = TrajectoryProcessor(future_len=3, dt_pred_us=DT_US, fde_check="off", accel_source="column",
                                accel_column="accel_lon")
-    out = proc.process(_data(clip, ANCHOR_NS, horizon=3))
+    out = proc.process(_data(clip, ANCHOR_US, horizon=3))
     np.testing.assert_allclose(out[DatasetKey.FUTURE_TRAJECTORY_ALON], 1.25, atol=1e-6)
 
 
 def test_timestamp_gate_masks_far_steps(tmp_path):
-    """1 Hz localization: the 0.1 s grid points are far beyond the 0.1 s gate."""
+    """1 Hz ego_state: the 0.1..0.5 s grid points are beyond the 0.05 s gate."""
     clip, loc_ts = _straight_clip(tmp_path, speed=2.0, loc_hz=1)
-    proc = TrajectoryProcessor(future_len=5, dt_pred_us=DT_US, overflow="mask", fde_check="off")
-    out = proc.process(_data(clip, ANCHOR_NS, horizon=5))
+    proc = TrajectoryProcessor(
+        future_len=5, dt_pred_us=DT_US, timestamp_diff_threshold=0.05, overflow="mask", fde_check="off"
+    )
+    out = proc.process(_data(clip, ANCHOR_US, horizon=5))
     mask = out[DatasetKey.RAW_TRAJECTORY_VALID_MASK]
     assert mask.sum() == 0  # every step is beyond the gate
     np.testing.assert_allclose(out[DatasetKey.FUTURE_TRAJECTORY], 0.0, atol=1e-6)
@@ -164,30 +165,30 @@ def test_overflow_error_policy_raises(tmp_path):
     clip, _ = _straight_clip(tmp_path, speed=2.0, loc_hz=1)
     proc = TrajectoryProcessor(future_len=5, dt_pred_us=DT_US, overflow="error", fde_check="off")
     with pytest.raises(ValueError, match="exceeds"):
-        proc.process(_data(clip, ANCHOR_NS, horizon=5))
+        proc.process(_data(clip, ANCHOR_US, horizon=5))
 
 
 def test_overflow_nearest_matches_ingest(tmp_path):
     """``nearest`` keeps the ingest-side lookup verbatim (no gating)."""
-    clip, loc_ts = _straight_clip(tmp_path, speed=2.0, loc_hz=1)
+    clip, ts_us = _straight_clip(tmp_path, speed=2.0, loc_hz=1)
     proc = TrajectoryProcessor(future_len=5, dt_pred_us=DT_US, overflow="nearest", fde_check="off")
-    out = proc.process(_data(clip, ANCHOR_NS, horizon=5))
-    xy = np.stack([2.0 * (loc_ts - T0) / 1e9, np.zeros(len(loc_ts))], axis=1)
-    ref_i = int(np.clip(np.searchsorted(loc_ts, ANCHOR_NS), 0, len(loc_ts) - 1))
-    traj, _ = gt_future_traj_ego(loc_ts, xy, np.zeros(len(loc_ts)), ref_i, ANCHOR_NS, DT_US * 1000, 5)
+    out = proc.process(_data(clip, ANCHOR_US, horizon=5))
+    xy = np.stack([2.0 * (ts_us - T0) / 1e6, np.zeros(len(ts_us))], axis=1)
+    ref_i = int(np.clip(np.searchsorted(ts_us, ANCHOR_US), 0, len(ts_us) - 1))
+    traj, _ = gt_future_traj_ego(ts_us, xy, np.zeros(len(ts_us)), ref_i, ANCHOR_US, DT_US, 5)
     np.testing.assert_allclose(out[DatasetKey.RAW_GT_TRAJECTORY], traj, atol=1e-6)
 
 
 def test_write_back_is_bit_identical_to_ingest_gt(tmp_path):
-    clip, loc_ts = _straight_clip(tmp_path, speed=2.0, yaw0=0.3)
+    clip, ts_us = _straight_clip(tmp_path, speed=2.0, yaw0=0.3)
     proc = TrajectoryProcessor(future_len=8, dt_pred_us=DT_US, fde_check="off")
-    out = proc.process(_data(clip, ANCHOR_NS, horizon=8))
+    out = proc.process(_data(clip, ANCHOR_US, horizon=8))
 
-    t = (loc_ts - T0) / 1e9
+    t = (ts_us - T0) / 1e6
     xy = np.stack([2.0 * t * np.cos(0.3), 2.0 * t * np.sin(0.3)], axis=1)
-    ref_i = int(np.clip(np.searchsorted(loc_ts, ANCHOR_NS), 0, len(loc_ts) - 1))
-    traj, valid = gt_future_traj_ego(loc_ts, xy, np.full(len(loc_ts), 0.3), ref_i,
-                                      ANCHOR_NS, DT_US * 1000, 8)
+    ref_i = int(np.clip(np.searchsorted(ts_us, ANCHOR_US), 0, len(ts_us) - 1))
+    traj, valid = gt_future_traj_ego(ts_us, xy, np.full(len(ts_us), 0.3), ref_i,
+                                      ANCHOR_US, DT_US, 8)
     assert np.array_equal(out[DatasetKey.RAW_GT_TRAJECTORY], traj)
     assert np.array_equal(out[DatasetKey.RAW_TRAJECTORY_VALID_MASK], valid)
 
@@ -195,23 +196,33 @@ def test_write_back_is_bit_identical_to_ingest_gt(tmp_path):
 def test_write_back_disabled_keeps_dataset_gt(tmp_path):
     clip, _ = _straight_clip(tmp_path)
     proc = TrajectoryProcessor(future_len=4, dt_pred_us=DT_US, fde_check="off", write_back_gt=False)
-    out = proc.process(_data(clip, ANCHOR_NS, horizon=4))
+    out = proc.process(_data(clip, ANCHOR_US, horizon=4))
     np.testing.assert_allclose(out[DatasetKey.RAW_GT_TRAJECTORY], 7.0)
 
 
-def test_missing_localization_degrades(tmp_path):
-    """No localization topic: constant shapes, dataset-seeded gt left untouched."""
-    ego_ts = T0 + np.arange(0, 601) * 10_000_000
-    clip = _write_clip(tmp_path, ego_ts=ego_ts, speed=np.full(len(ego_ts), 2.0),
-                       yaw_rate=np.zeros(len(ego_ts)))
-    proc = TrajectoryProcessor(future_len=6, dt_pred_us=DT_US, fde_check="off")
-    out = proc.process(_data(clip, ANCHOR_NS, horizon=6))
+def test_axay_diff_modes_and_normalization(tmp_path):
+    clip, _ = _straight_clip(tmp_path, speed=2.0, accel_slope=0.5)
+    fwd = TrajectoryProcessor(future_len=5, dt_pred_us=DT_US, fde_check="off",
+                              accel_source="diff", axay_diff_mode="forward").process(_data(clip, ANCHOR_US, horizon=5))
+    trap = TrajectoryProcessor(future_len=5, dt_pred_us=DT_US, fde_check="off",
+                               accel_source="diff", axay_diff_mode="trapezoidal").process(_data(clip, ANCHOR_US, horizon=5))
+    np.testing.assert_allclose(fwd[DatasetKey.FUTURE_TRAJECTORY_AXAY][:, 0], 0.5, atol=1e-4)
+    np.testing.assert_allclose(trap[DatasetKey.FUTURE_TRAJECTORY_AXAY][:, 0], 0.5, atol=1e-4)
 
-    assert out[DatasetKey.FUTURE_TRAJECTORY].shape == (6, 2)
-    assert out[DatasetKey.FUTURE_TRAJECTORY_ALON].shape == (6, 1)
-    assert out[DatasetKey.SMOOTHED_EGO_FUTURE].shape == (7, 18)
-    np.testing.assert_allclose(out[DatasetKey.FUTURE_TRAJECTORY], 0.0)
-    np.testing.assert_allclose(out[DatasetKey.RAW_GT_TRAJECTORY], 7.0)  # untouched
+    stats = tmp_path / "stats.json"
+    stats.write_text(json.dumps({
+        "mode": "q99", "T_hist": 1, "D_state": 6, "T_pred": 5, "D_action": 3,
+        "ego_state": {"q01": [0.0] * 6, "q99": [10.0] * 6},
+        "trajectory": {"q01": [-1.0] * 3, "q99": [1.0] * 3},
+    }), encoding="utf-8")
+    norm_proc = TrajectoryProcessor(stats_path=str(stats), dt_pred_us=DT_US, fde_check="off")
+    out = norm_proc.process(_data(clip, ANCHOR_US, horizon=5))
+    assert out[DatasetKey.EGO_STATE_TENSOR].shape == (1, 6)
+    assert out[DatasetKey.GT_TRAJECTORY_NORM].shape == (5, 3)
+    assert out[DatasetKey.TRAJECTORY_MASK].dtype.is_floating_point is False
+    recovered = norm_proc.denormalize_trajectory(out[DatasetKey.GT_TRAJECTORY_NORM].numpy())
+    assert recovered.shape == (5, 3)
+    assert "speed=" in norm_proc.state2str(out[DatasetKey.EGO_STATE_TENSOR].numpy())
 
 
 def test_fde_consistency_check_drops_inconsistent_sample(tmp_path):
@@ -220,7 +231,7 @@ def test_fde_consistency_check_drops_inconsistent_sample(tmp_path):
     kwargs = dict(future_len=10, dt_pred_us=DT_US, fde_horizons_s=(0.5, 1.0),
                   fde_thresholds_m=(0.5, 1.0))
     with pytest.raises(ValueError, match="consistency check failed"):
-        TrajectoryProcessor(fde_check="drop", **kwargs).process(_data(clip, ANCHOR_NS))
+        TrajectoryProcessor(fde_check="drop", **kwargs).process(_data(clip, ANCHOR_US))
 
 
 def test_fde_consistency_check_warns(caplog, tmp_path):
@@ -231,33 +242,31 @@ def test_fde_consistency_check_warns(caplog, tmp_path):
                                fde_horizons_s=(0.5, 1.0), fde_thresholds_m=(0.5, 1.0))
     logger_name = "openwam.dataloader.preprocessors.trajectory_processor"
     with caplog.at_level(logging.WARNING, logger=logger_name):
-        proc.process(_data(clip, ANCHOR_NS))
+        proc.process(_data(clip, ANCHOR_US))
     assert any("consistency check failed" in record.getMessage() for record in caplog.records)
 
 
 def _inconsistent_clip(tmp_path):
-    """ego_motion reports standstill while localization cruises at 8 m/s."""
-    loc_ts = T0 + np.arange(0, 61) * 100_000_000
-    t = (loc_ts - T0) / 1e9
-    ego_ts = T0 + np.arange(0, 601) * 10_000_000
+    """ego_state reports standstill while x moves at 8 m/s."""
+    ts_us = T0 + np.arange(0, 601) * 10_000
+    t = (ts_us - T0) / 1e6
     return _write_clip(
-        tmp_path, loc_ts=loc_ts, x=8.0 * t, y=np.zeros_like(t), yaw=np.zeros_like(t),
-        ego_ts=ego_ts, speed=np.zeros(len(ego_ts)), yaw_rate=np.zeros(len(ego_ts)),
+        tmp_path, ts_us=ts_us, x=8.0 * t, y=np.zeros_like(t), yaw=np.zeros_like(t),
+        speed=np.zeros(len(ts_us)), yaw_rate=np.zeros(len(ts_us)),
     )
 
 
 def test_fde_check_passes_for_consistent_sample(tmp_path):
-    """ego_motion speed matches the localization rate -> rollout reproduces xy."""
-    loc_ts = T0 + np.arange(0, 61) * 100_000_000
-    t = (loc_ts - T0) / 1e9
-    ego_ts = T0 + np.arange(0, 601) * 10_000_000
+    """ego_state speed matches position rate -> rollout reproduces xy."""
+    ts_us = T0 + np.arange(0, 601) * 10_000
+    t = (ts_us - T0) / 1e6
     clip = _write_clip(
-        tmp_path, loc_ts=loc_ts, x=2.0 * t, y=np.zeros_like(t), yaw=np.zeros_like(t),
-        ego_ts=ego_ts, speed=np.full(len(ego_ts), 2.0), yaw_rate=np.zeros(len(ego_ts)),
+        tmp_path, ts_us=ts_us, x=2.0 * t, y=np.zeros_like(t), yaw=np.zeros_like(t),
+        speed=np.full(len(ts_us), 2.0), yaw_rate=np.zeros(len(ts_us)),
     )
     proc = TrajectoryProcessor(future_len=10, dt_pred_us=DT_US, fde_check="drop",
                                fde_horizons_s=(0.5, 1.0), fde_thresholds_m=(0.5, 1.0))
-    proc.process(_data(clip, ANCHOR_NS))  # must not raise
+    proc.process(_data(clip, ANCHOR_US))  # must not raise
 
 
 def test_requires_clip_and_anchor():
@@ -267,7 +276,7 @@ def test_requires_clip_and_anchor():
 
 
 def test_construction_validation(tmp_path):
-    with pytest.raises(ValueError, match="one of stats_path / future_len"):
+    with pytest.raises(ValueError, match="provide stats_path or a positive future_len"):
         TrajectoryProcessor()
     with pytest.raises(ValueError, match="unknown overflow"):
         TrajectoryProcessor(future_len=3, overflow="nope")
@@ -282,5 +291,5 @@ def test_construction_validation(tmp_path):
                                  "ego_state": {"min": [0.0], "max": [1.0]},
                                  "trajectory": {"min": [0.0] * 3, "max": [1.0] * 3}}),
                      encoding="utf-8")
-    with pytest.raises(ValueError, match="does not match T_pred"):
+    with pytest.raises(ValueError, match="disagrees with stats T_pred"):
         TrajectoryProcessor(stats_path=str(stats), future_len=9)

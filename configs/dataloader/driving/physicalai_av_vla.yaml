@@ -15,11 +15,6 @@ preprocessor_chain:
         lru_size: 4
         # 30 fps native video -> [-9, -18, -27] matches 0.3s intervals
         history_offsets: [-9, -18, -27]
-    - name: TopicSyncProcessor
-      kwargs:
-        tolerance_us: null
-        overflow: nearest
-        rot6d_source: yaw_quat
     - name: ImagePreprocessProcessor
       kwargs:
         undistort: false
@@ -48,6 +43,8 @@ preprocessor_chain:
         timestamp_diff_threshold: 0.1
         overflow: mask
         write_back_gt: true
+        accel_source: diff
+        axay_diff_mode: forward
         fde_check: "warn"
         use_trapezoidal_dyaw: true
     - name: ObstacleProcessor
@@ -80,6 +77,3 @@ preprocessor_chain:
     - name: PromptTextProcessor
       kwargs:
         tokenizer: null
-    - name: EgoStateProcessor
-      kwargs:
-        stats_path: ${dataloader.stats_path}

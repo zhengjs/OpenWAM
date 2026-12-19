@@ -31,7 +31,7 @@ __all__ = ["VideoDecodeProcessor"]
 class VideoDecodeProcessor(BasePreprocessor):
     is_training_only = True
     REQUIRED_KEYS = (DatasetKey.CLIP_URI, DatasetKey.CAM_FRAME_OFFSETS,)
-    PRODUCED_KEYS = (DatasetKey.RAW_IMAGES, DatasetKey.FRAME_TIMESTAMPS_NS,)
+    PRODUCED_KEYS = (DatasetKey.RAW_IMAGES, DatasetKey.FRAME_TIMESTAMPS_US,)
 
     def __init__(
         self,
@@ -80,6 +80,6 @@ class VideoDecodeProcessor(BasePreprocessor):
         # Per-read-frame PTS aligned with the EXPANDED index set (contract: [T]).
         ref_cam = next(iter(data[DatasetKey.CAM_FRAME_OFFSETS]))
         ref_idxs = self._expand_offsets(data[DatasetKey.CAM_FRAME_OFFSETS][ref_cam])
-        all_pts = handle.frame_timestamps_ns(ref_cam)
-        data[DatasetKey.FRAME_TIMESTAMPS_NS] = all_pts[ref_idxs]
+        all_pts = handle.frame_timestamps_us(ref_cam)
+        data[DatasetKey.FRAME_TIMESTAMPS_US] = all_pts[ref_idxs]
         return data

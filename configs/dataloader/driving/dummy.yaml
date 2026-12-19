@@ -27,7 +27,6 @@ anchor_start_us: 3000000
 anchor_stride_us: 7000000
 t_pred: 60                    # 6s @ 10 Hz future trajectory -> gt width 180
 dt_pred_us: 100000
-rot6d_source: yaw_quat        # must match TopicSyncProcessor.rot6d_source (D_state = 8)
 stats_mode: q99
 force: false                  # true -> rebuild the clip + index
 
@@ -40,11 +39,6 @@ preprocessor_chain:
       kwargs:
         lru_size: 4
         history_offsets: [-3, -6, -9]   # current frame + 3 history -> T=4 (changeable)
-    - name: TopicSyncProcessor
-      kwargs:
-        tolerance_us: null
-        overflow: nearest
-        rot6d_source: yaw_quat        # quat -> rot6d: D_state = 2 + 6 = 8
     # P2 geometry + training-only jitter: geometry is a no-op here (the canvas
     # layout owns the resize); undistort/crop stay available without touching
     # the decode stage.
@@ -100,6 +94,3 @@ preprocessor_chain:
     - name: PromptTextProcessor      # P10: tokenizer=null -> raw-string prompt (WAM text encode)
       kwargs:
         tokenizer: null
-    - name: EgoStateProcessor         # after TrajectoryProcessor (pops the runtime raw gt)
-      kwargs:
-        stats_path: ${dataloader.stats_path}
