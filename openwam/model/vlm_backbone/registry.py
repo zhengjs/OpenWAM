@@ -47,10 +47,14 @@ def _register_builtins() -> None:
     ``configs/model/vlm_backbone/*.yaml``. The import stays local so the
     implementation module needs only ``base`` (no import cycle).
     """
+    from openwam.model.vlm_backbone.qwen2_5_vl_backbone import Qwen2_5VLBackbone
+    from openwam.model.vlm_backbone.qwen3_5_backbone import Qwen3_5Backbone
     from openwam.model.vlm_backbone.qwen3_vl_backbone import Qwen3VLBackbone
 
     register_vlm_backbone("qwen3_vl_2b")(Qwen3VLBackbone)
     register_vlm_backbone("qwen3_vl_vla")(Qwen3VLBackbone)
+    register_vlm_backbone("qwen2_5_vl_vla")(Qwen2_5VLBackbone)
+    register_vlm_backbone("qwen3_5_vla")(Qwen3_5Backbone)
 
 
 _register_builtins()

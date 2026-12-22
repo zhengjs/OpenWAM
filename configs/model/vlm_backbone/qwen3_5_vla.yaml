@@ -1,0 +1,9 @@
+name: qwen3_5_vla
+checkpoint_path: /path/to/Qwen3.5-VL
+load_pretrained: true
+use_selective_recompute: false
+prompt_style: chat_messages
+add_generation_prompt: true
+max_length: null
+padding_side: left
+attn_implementation: sdpa  # sdpa | flash_attention_2 | eager

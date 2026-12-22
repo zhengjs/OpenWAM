@@ -190,7 +190,7 @@ def tiny_qwen3_vl_dir(tmp_path, monkeypatch):
     """Write a real tiny HF Qwen3VLConfig directory and stub AutoProcessor for CPU/GPU tests."""
     from transformers import Qwen3VLConfig
 
-    import openwam.model.vlm_backbone.qwen3_vl_backbone as qwen_mod
+    import openwam.model.vlm_backbone.qwen_vl_base_backbone as qwen_mod
 
     vlm_dir = tmp_path / "tiny_qwen3_vl"
     cfg = Qwen3VLConfig()
