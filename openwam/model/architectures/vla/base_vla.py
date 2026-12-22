@@ -42,8 +42,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from openwam.contracts.collate import collate_pipeline_contexts
-from openwam.contracts.data_contract import ModelInputBatch, PipelineContext
+from openwam.contracts.data_contract import ModelInputBatch
 from openwam.contracts.model_contract import ConnectorOutput, SystemOutput
 from openwam.model.architectures.base import BaseArchitecture
 from openwam.model.architectures.utils.common import frame_tensor_to_pil
@@ -254,15 +253,13 @@ class BaseVLAArchitecture(BaseArchitecture):
     # --- Trainer bridge ---
 
     @torch.no_grad()
-    def prepare_inputs(self, batch) -> dict:
+    def prepare_inputs(self, batch: ModelInputBatch) -> dict:
         """Trainer bridge (``openwam_trainer.compute_loss`` orchestration).
 
-        Normalizes the batch to :class:`ModelInputBatch` and returns it under
-        ``batch`` plus the ground-truth ``actions`` (satisfying the trainer's
-        ``inputs.get("actions")`` guard).
+        Returns ``batch`` plus the ground-truth ``actions`` (satisfying the
+        trainer's ``inputs.get("actions")`` guard).
         """
-        model_batch = self._as_model_batch(batch)
-        return {"batch": model_batch, "actions": self._extract_actions(model_batch)}
+        return {"batch": batch, "actions": self._extract_actions(batch)}
 
     def compute_loss(
         self,
@@ -285,8 +282,7 @@ class BaseVLAArchitecture(BaseArchitecture):
         """
         if batch is None:
             raise ValueError("VLA compute_loss requires the dataset batch (via prepare_inputs).")
-        model_batch = self._as_model_batch(batch)
-        action_loss, vlm_loss = self._coforward(model_batch)
+        action_loss, vlm_loss = self._coforward(batch)
         total = lambda_action * action_loss
         if vlm_loss is not None:
             total = total + self.vlm_loss_weight * vlm_loss
@@ -303,8 +299,7 @@ class BaseVLAArchitecture(BaseArchitecture):
         """Primary contract entry: ``ModelInputBatch -> SystemOutput``."""
         if batch is None:
             raise ValueError("VLA forward requires the dataset batch.")
-        model_batch = self._as_model_batch(batch)
-        action_loss, vlm_loss = self._coforward(model_batch)
+        action_loss, vlm_loss = self._coforward(batch)
         total = action_loss if vlm_loss is None else action_loss + self.vlm_loss_weight * vlm_loss
         metrics = {"loss_action": float(action_loss.detach().item())}
         if vlm_loss is not None:
@@ -320,9 +315,8 @@ class BaseVLAArchitecture(BaseArchitecture):
     def encode_scene_tokens(self, batch: ModelInputBatch, *, obs_image_size=None) -> ConnectorOutput:
         """Low-frequency scene encoding unit (spec §6.1): runs VLM + connector
         once per observation and returns ``ConnectorOutput``."""
-        model_batch = self._as_model_batch(batch)
         hidden, attention_mask, vlm_inputs = self._encode(
-            model_batch,
+            batch,
             num_last_layers=self._num_last_layers(),
             obs_image_size=obs_image_size if obs_image_size is not None else self._cfg_get(self.cfg, "obs_image_size", None),
         )
@@ -349,9 +343,8 @@ class BaseVLAArchitecture(BaseArchitecture):
     @torch.no_grad()
     def predict_trajectory(self, batch: ModelInputBatch) -> Tensor:
         """End-to-end inference returning denormalized (when attached) trajectory tensor."""
-        model_batch = self._as_model_batch(batch)
-        cond = self.encode_scene_tokens(model_batch)
-        state = self._extract_state(model_batch)
+        cond = self.encode_scene_tokens(batch)
+        state = self._extract_state(batch)
         pred = self.action_backbone.predict_action(
             self._head_conditioning(cond),
             state=state,
@@ -375,75 +368,6 @@ class BaseVLAArchitecture(BaseArchitecture):
         actions_t = self.predict_trajectory(batch)
         return {"actions": actions_t.detach().float().cpu().numpy()}
 
-    # --- Ingestion (data-model contract) ---
-
-    def _as_model_batch(self, batch) -> ModelInputBatch:
-        """Normalize ``ModelInputBatch | PipelineContext | list[PipelineContext]``
-        into a ``ModelInputBatch`` (zero copy when already collated)."""
-        if isinstance(batch, ModelInputBatch):
-            return batch
-        if isinstance(batch, PipelineContext):
-            return collate_pipeline_contexts([batch])
-        if isinstance(batch, list) and all(isinstance(element, PipelineContext) for element in batch):
-            return collate_pipeline_contexts(batch)
-        raise TypeError(
-            f"VLA entries consume the contract batch (ModelInputBatch, via "
-            f"collate_training_batch); got {type(batch).__name__}."
-        )
-
-    def _ingest(self, batch) -> list[PipelineContext]:
-        """Legacy helper returning ``list[PipelineContext]`` for callers/tests."""
-        model_batch = self._as_model_batch(batch)
-        return self._unbatch(model_batch)
-
-    def _unbatch(self, batch: ModelInputBatch) -> list[PipelineContext]:
-        """Split a collated contract batch into per-sample contexts (row views)."""
-        if batch.image_grid_thw is not None:
-            raise NotImplementedError(
-                "Row-wise _unbatch cannot slice packed qwen_vl_patch batches; "
-                "use ModelInputBatch directly via _as_model_batch."
-            )
-        n = (
-            batch.gt_trajectory_norm.shape[0]
-            if batch.gt_trajectory_norm is not None
-            else (
-                batch.pixel_values.shape[0]
-                if batch.pixel_values is not None
-                else (
-                    next(iter(batch.pixel_values_by_cam.values())).shape[0]
-                    if batch.pixel_values_by_cam
-                    else batch.input_ids.shape[0]
-                )
-            )
-        )
-        contexts = []
-        for i in range(n):
-            contexts.append(
-                PipelineContext(
-                    sample_id="",
-                    source_name="contract_batch",
-                    pixel_values=batch.pixel_values[i] if batch.pixel_values is not None else None,
-                    pixel_values_by_cam=(
-                        {cam: t[i] for cam, t in batch.pixel_values_by_cam.items()}
-                        if batch.pixel_values_by_cam is not None
-                        else None
-                    ),
-                    video_mask=batch.video_mask[i] if batch.video_mask is not None else None,
-                    prompt=batch.prompt[i] if batch.prompt is not None else None,
-                    input_ids=batch.input_ids[i] if batch.input_ids is not None else None,
-                    attention_mask=batch.attention_mask[i] if batch.attention_mask is not None else None,
-                    vlm_labels=batch.vlm_labels[i] if batch.vlm_labels is not None else None,
-                    ego_state_tensor=batch.ego_state_tensor[i] if batch.ego_state_tensor is not None else None,
-                    ego_state_mask=batch.ego_state_mask[i] if batch.ego_state_mask is not None else None,
-                    gt_trajectory_norm=(
-                        batch.gt_trajectory_norm[i] if batch.gt_trajectory_norm is not None else None
-                    ),
-                    trajectory_mask=batch.trajectory_mask[i] if batch.trajectory_mask is not None else None,
-                    sample_weight=float(batch.sample_weights[i].item()) if batch.sample_weights is not None else 1.0,
-                )
-            )
-        return contexts
-
     # --- Shared plumbing (used by the final flows) ---
 
     def _extract_actions(self, batch: ModelInputBatch, horizon: Optional[int] = None) -> Tensor:
@@ -465,12 +389,6 @@ class BaseVLAArchitecture(BaseArchitecture):
         if times > 1:
             state = state.repeat(times, 1, 1)
         return state
-
-    def _stack_actions(self, ctxs: list[PipelineContext], horizon: Optional[int] = None) -> Tensor:
-        return self._extract_actions(self._as_model_batch(ctxs), horizon=horizon)
-
-    def _stack_state(self, ctxs: list[PipelineContext], times: int = 1) -> Optional[Tensor]:
-        return self._extract_state(self._as_model_batch(ctxs), times=times)
 
     def _repeat_context(self, hidden: Union[Tensor, list], times: int) -> Union[Tensor, list]:
         """Repeat context features along the batch axis (``repeated_diffusion_steps``)."""
@@ -532,13 +450,12 @@ class BaseVLAArchitecture(BaseArchitecture):
 
     def _encode(
         self,
-        batch_or_ctxs: Union[ModelInputBatch, list[PipelineContext]],
+        model_batch: ModelInputBatch,
         *,
         num_last_layers: Optional[int] = None,
         obs_image_size=None,
     ) -> tuple:
         """Build VLM inputs and run the VLM; returns (hidden, attention_mask, vlm_inputs)."""
-        model_batch = self._as_model_batch(batch_or_ctxs)
         vlm_inputs = self._build_vlm_inputs(model_batch, obs_image_size=obs_image_size)
         hidden, attention_mask = self.vlm_backbone.forward_hidden_states(
             vlm_inputs, num_last_layers=num_last_layers
@@ -547,11 +464,10 @@ class BaseVLAArchitecture(BaseArchitecture):
 
     # --- Training flow (§6.5 single-backward composition) ---
 
-    def _coforward(self, batch_or_ctxs: Union[ModelInputBatch, list[PipelineContext]]) -> tuple:
+    def _coforward(self, model_batch: ModelInputBatch) -> tuple:
         """One encode, both legs (§6.5 single-backward rule): the action leg
         through the connector/head, plus the optional language CE leg when
         ``vlm_loss_weight > 0``. Uses a single VLM forward pass when supported."""
-        model_batch = self._as_model_batch(batch_or_ctxs)
         num_last_layers = self._num_last_layers()
         vlm_inputs = self._build_vlm_inputs(model_batch)
 

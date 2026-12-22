@@ -58,7 +58,18 @@ class VlmBackbone(ABC, nn.Module):
         self.dtype = dtype
         self.to(dtype=dtype, device=device)
 
+    #: HuggingFace VLM backbones store weights in their own directory rather
+    #: than inside the architecture's main safetensors checkpoint.
+    manages_own_weights: bool = True
+
     def save_deploy_assets(self, output_dir: str, cfg) -> None:
         """Copy non-weight deploy artifacts into ``output_dir`` so deploy is
         self-contained. Orchestrated by the architecture before ``config.yaml`` is
         written, same hook as video backbones. Default no-op."""
+
+    def save_trainable_weights(self, output_dir: str, state_dict: dict | None = None) -> None:
+        """Persist updated backbone weights into ``output_dir`` when trainable.
+
+        Called by ``BaseArchitecture.save_checkpoint`` for backbones with
+        ``manages_own_weights = True``. Default no-op.
+        """

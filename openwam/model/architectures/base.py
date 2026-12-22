@@ -95,11 +95,6 @@ def _wrap_forward_in_no_grad(module: nn.Module) -> None:
 
 logger = logging.getLogger(__name__)
 
-# Prefix for VLM backbone parameters in the architecture state_dict.
-# VLM weights are saved as a separate checkpoint directory (not in safetensors)
-# to avoid tied-weight deduplication complexity.
-VLM_STATE_DICT_PREFIX = "vlm_backbone."
-
 # Discrete denoising grid size for the training-time sigma buffer. Owned by
 # the architecture: the trainer must not carry denoising constants.
 _NUM_TRAIN_TIMESTEPS = 1000
@@ -117,19 +112,6 @@ def _cfg_value(cfg, key: str, default=None):
     if hasattr(cfg, "get"):
         return cfg.get(key, default)
     return getattr(cfg, key, default)
-
-
-def _exclude_vlm_from_state_dict(state_dict: dict[str, "Tensor"]) -> dict[str, "Tensor"]:
-    """Filter out VLM backbone parameters from a state dict.
-
-    Note: this exclusion is prefix-based (``vlm_backbone.*``).  Future
-    trainable modules on the VLM (e.g. LoRA adapters) must be registered at
-    the architecture top level (as siblings of ``vlm_backbone``), NOT as
-    children under ``vlm_backbone``, otherwise they will be silently excluded
-    from the checkpoint.
-    """
-    return {k: v for k, v in state_dict.items() if not k.startswith(VLM_STATE_DICT_PREFIX)}
-
 
 def _assert_decode_video_supported(vb) -> None:
     """Fail-fast guard for ``generate(decode_video=True)`` against backbones
@@ -309,11 +291,12 @@ class BaseArchitecture(ABC, nn.Module):
     # --- Checkpoint save / load ---
 
     def save_checkpoint(self, path: str, *, state_dict: dict | None = None) -> None:
-        """Save architecture state to safetensors. VLM params excluded (saved separately).
+        """Save architecture state to safetensors.
 
-        When ``vlm_backbone`` has trainable parameters (co-training), also
-        persists its updated weights into ``<ckpt_dir>/vlm_backbone`` via
-        ``save_trainable_weights`` so deploy reloads the trained VLM.
+        Backbones that declare ``manages_own_weights = True`` (e.g. HuggingFace
+        VLM checkpoints stored in their own directory) are excluded from the
+        main safetensors file; when such a backbone has trainable parameters,
+        its weights are persisted via ``save_trainable_weights(ckpt_dir, ...)``.
 
         ``state_dict`` defaults to ``self.state_dict()`` (deploy export); the
         trainer passes a gathered state_dict (ZeRO/DDP all-gather) instead.
@@ -322,29 +305,31 @@ class BaseArchitecture(ABC, nn.Module):
 
         if state_dict is None:
             state_dict = self.state_dict()
-        vlm = getattr(self, "vlm_backbone", None)
-        if (
-            vlm is not None
-            and hasattr(vlm, "save_trainable_weights")
-            and any(p.requires_grad for p in vlm.parameters())
-        ):
-            vlm_sd = {
-                k[len(VLM_STATE_DICT_PREFIX) :]: v
-                for k, v in state_dict.items()
-                if k.startswith(VLM_STATE_DICT_PREFIX)
-            }
-            vlm.save_trainable_weights(os.path.dirname(path) or ".", state_dict=vlm_sd or None)
-        state_dict = _exclude_vlm_from_state_dict(state_dict)
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+
+        ckpt_dir = os.path.dirname(path) or "."
+        excluded_prefixes: tuple[str, ...] = ()
+        for name, bb in self.backbones.items():
+            if not getattr(bb, "manages_own_weights", False):
+                continue
+            prefix = f"{name}."
+            excluded_prefixes += (prefix,)
+            if hasattr(bb, "save_trainable_weights") and any(p.requires_grad for p in bb.parameters()):
+                bb_sd = {k[len(prefix) :]: v for k, v in state_dict.items() if k.startswith(prefix)}
+                bb.save_trainable_weights(ckpt_dir, state_dict=bb_sd or None)
+
+        if excluded_prefixes:
+            state_dict = {k: v for k, v in state_dict.items() if not k.startswith(excluded_prefixes)}
+
+        os.makedirs(ckpt_dir, exist_ok=True)
         save_file(state_dict, path)
 
     def load_checkpoint(self, path: str, strict: bool = True) -> None:
         """Load architecture state from a safetensors checkpoint.
 
-        VLM backbone weights are not stored in the safetensors file (they
-        are saved as a separate directory). When a VLM backbone is present,
-        missing ``vlm_backbone.*`` keys are tolerated; unexpected or missing
-        non-VLM keys still raise under ``strict=True``.
+        Backbones that declare ``manages_own_weights = True`` store their
+        weights outside the safetensors file; missing keys under those
+        prefixes are tolerated under ``strict=True``, while any unexpected key
+        or missing key from other modules still raises.
 
         Meta-device sub-modules (self-contained deploy empty shells built
         via ``from_empty`` / ``init_empty_weights``) need
@@ -358,18 +343,16 @@ class BaseArchitecture(ABC, nn.Module):
         from safetensors.torch import load_file
 
         state_dict = load_file(path)
-        has_vlm = getattr(self, "vlm_backbone", None) is not None
         has_meta = any(p.device.type == "meta" for p in self.parameters())
         missing, unexpected = self.load_state_dict(state_dict, strict=False, assign=has_meta)
-        if strict and not has_vlm:
+        if strict:
+            excluded_prefixes = tuple(
+                f"{name}." for name, bb in self.backbones.items() if getattr(bb, "manages_own_weights", False)
+            )
+            if excluded_prefixes:
+                missing = [k for k in missing if not k.startswith(excluded_prefixes)]
             if missing or unexpected:
                 raise RuntimeError(f"Strict load failed: missing={missing}, unexpected={unexpected}")
-        elif strict and has_vlm:
-            non_vlm_missing = [k for k in missing if not k.startswith(VLM_STATE_DICT_PREFIX)]
-            if non_vlm_missing or unexpected:
-                raise RuntimeError(
-                    f"Strict load failed (VLM keys excluded): missing={non_vlm_missing}, unexpected={unexpected}"
-                )
 
     # --- Training: module management ---
 
@@ -500,25 +483,6 @@ class BaseArchitecture(ABC, nn.Module):
         for bb in self.backbones.values():
             bb.save_deploy_assets(output_dir, cfg)
 
-    def set_training_runtime(
-        self,
-        *,
-        use_gradient_checkpointing: bool = False,
-        use_gradient_checkpointing_offload: bool = False,
-        max_timestep_boundary: float = 1.0,
-        min_timestep_boundary: float = 0.0,
-    ) -> None:
-        """Set forward-time training flags consumed by ``prepare_inputs``.
-
-        Called by :meth:`setup_training`; keeping these on the architecture
-        keeps ``prepare_inputs(batch)`` self-contained — the trainer no longer
-        needs to thread these flags through every loss call.
-        """
-        self._use_gradient_checkpointing = bool(use_gradient_checkpointing)
-        self._use_gradient_checkpointing_offload = bool(use_gradient_checkpointing_offload)
-        self._max_timestep_boundary = float(max_timestep_boundary)
-        self._min_timestep_boundary = float(min_timestep_boundary)
-
     def setup_training(self, training_cfg) -> None:
         """Single trainer-facing hook for algorithm-specific training setup.
 
@@ -526,8 +490,8 @@ class BaseArchitecture(ABC, nn.Module):
         of denoising specifics. This method owns every algorithm-dependent
         choice — the discrete sigma grid (:meth:`init_training_schedulers`,
         which also applies the per-stream α-shift) and the timestep sampling
-        window — plus the generic activation-checkpointing switches that
-        :meth:`set_training_runtime` stores for ``prepare_inputs``.
+        window — plus the generic activation-checkpointing switches consumed
+        by ``prepare_inputs``.
 
         Architectures without a denoising contract may override this with a
         no-op; the default stays safe for them because
@@ -535,14 +499,13 @@ class BaseArchitecture(ABC, nn.Module):
         scheduler.
         """
         self.init_training_schedulers(_NUM_TRAIN_TIMESTEPS)
-        self.set_training_runtime(
-            use_gradient_checkpointing=bool(_cfg_value(training_cfg, "use_gradient_checkpointing", False)),
-            use_gradient_checkpointing_offload=bool(
+        
+        self._use_gradient_checkpointing=bool(_cfg_value(training_cfg, "use_gradient_checkpointing", False))
+        self._use_gradient_checkpointing_offload=bool(
                 _cfg_value(training_cfg, "use_gradient_checkpointing_offload", False)
-            ),
-            max_timestep_boundary=float(_cfg_value(training_cfg, "max_timestep_boundary", 1.0)),
-            min_timestep_boundary=float(_cfg_value(training_cfg, "min_timestep_boundary", 0.0)),
-        )
+            )
+        self._max_timestep_boundary=float(_cfg_value(training_cfg, "max_timestep_boundary", 1.0))
+        self._min_timestep_boundary=float(_cfg_value(training_cfg, "min_timestep_boundary", 0.0))
 
     # --- Unified 4-method architecture contract (spec_zh.md §6.1) ---
 
@@ -558,6 +521,19 @@ class BaseArchitecture(ABC, nn.Module):
         """End-to-end trajectory prediction convenience entry."""
         raise NotImplementedError(f"{type(self).__name__} does not implement predict_trajectory.")
 
+    @torch.no_grad()
+    def prepare_inputs(self, batch) -> dict:
+        raise NotImplementedError(f"{type(self).__name__} does not implement prepare_inputs.")
+
+    def compute_loss(
+        self,
+        *,
+        actions: Optional[torch.Tensor] = None,
+        lambda_video: float = 1.0,
+        lambda_action: float = 1.0,
+        **inputs,
+    ) -> dict:
+        raise NotImplementedError(f"{type(self).__name__} does not implement compute_loss.")
 
 class _WAMSceneConditioning(ConnectorOutput):
     """ConnectorOutput carrying prepared WAM pipeline inputs for ``denoise_action_step``."""

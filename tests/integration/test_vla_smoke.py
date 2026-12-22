@@ -191,10 +191,10 @@ def test_vla_compute_loss_backward(stub_vlm, variant):
 def test_vla_last_horizon_slicing(stub_vlm):
     """Actions longer than the horizon are sliced to the last ``action_horizon``."""
     arch = _build_vla("oftp")
-    ctxs = arch._ingest(collate_training_batch(_fake_batch(2)))
-    stacked = arch._stack_actions(ctxs)
+    model_batch = collate_training_batch(_fake_batch(2))
+    stacked = arch._extract_actions(model_batch)
     assert stacked.shape == (2, HORIZON + 2, ACTION_DIM)
-    sliced = arch._stack_actions(ctxs, arch.action_horizon)
+    sliced = arch._extract_actions(model_batch, arch.action_horizon)
     assert sliced.shape == (2, HORIZON, ACTION_DIM)
     assert torch.allclose(sliced, stacked[:, -HORIZON:, :])
 

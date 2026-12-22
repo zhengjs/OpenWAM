@@ -685,6 +685,7 @@ def test_save_checkpoint_excludes_vlm_backbone(tmp_path):
             super().__init__(cfg=None)
             self.action_head = nn.Linear(16, 8)
             self.vlm_backbone = nn.Linear(16, 32)
+            self.vlm_backbone.manages_own_weights = True
 
         def forward(self, *args, **kwargs):  # pragma: no cover
             raise NotImplementedError
@@ -723,6 +724,7 @@ def test_save_load_round_trip_vlm_tied_weights_excluded(tmp_path):
             self.action_head = nn.Linear(16, 8)
             # Simulate Qwen3-VL: vlm_backbone has tied weights internally
             self.vlm_backbone = nn.Module()
+            self.vlm_backbone.manages_own_weights = True
             self.vlm_backbone.embed_tokens = nn.Embedding(10, 16)
             self.vlm_backbone.lm_head = nn.Linear(16, 10, bias=False)
             self.vlm_backbone.lm_head.weight = self.vlm_backbone.embed_tokens.weight  # tied

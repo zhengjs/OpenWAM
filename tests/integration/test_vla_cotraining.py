@@ -128,8 +128,7 @@ def test_ce_normalized_by_token_count(cotrain_vlm):
     outside torch.distributed init)."""
     arch = _build(vlm_loss_weight=1.0)
     batch = collate_training_batch(_batch())
-    ctxs = arch._ingest(batch)
-    _, _, vlm_inputs = arch._encode(ctxs, num_last_layers=arch._num_last_layers())
+    _, _, vlm_inputs = arch._encode(batch, num_last_layers=arch._num_last_layers())
     sum_ce, n_tokens = arch.vlm_backbone.compute_vlm_loss(vlm_inputs)
     expected = sum_ce / n_tokens
     out = arch.compute_loss(**arch.prepare_inputs(batch), lambda_action=1.0)

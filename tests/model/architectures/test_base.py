@@ -601,7 +601,7 @@ class TestPrepareInputsSkipFirst:
         sized to T_lat-1 so the loss-side shape-fallback trims latent[0]."""
         vb = self._make_backbone(emit_first_frame_latents=False, needs_skip=True)
         arch = _make_arch_with_backbone(vb)
-        arch.set_training_runtime()
+        arch.setup_training(None)
 
         inputs = arch.prepare_inputs(_build_one_batch(num_frames=33, video_stride=4, valid_len=33))
 
@@ -617,7 +617,7 @@ class TestPrepareInputsSkipFirst:
         full T_lat so latent[0] enters the loss as a predicted frame."""
         vb = self._make_backbone(emit_first_frame_latents=False, needs_skip=False)
         arch = _make_arch_with_backbone(vb)
-        arch.set_training_runtime()
+        arch.setup_training(None)
 
         inputs = arch.prepare_inputs(_build_one_batch(num_frames=33, video_stride=4, valid_len=33))
 
@@ -639,7 +639,7 @@ class TestPrepareInputsSkipFirst:
         The OR clause must still trip skip_first."""
         vb = self._make_backbone(emit_first_frame_latents=True, needs_skip=False)
         arch = _make_arch_with_backbone(vb)
-        arch.set_training_runtime()
+        arch.setup_training(None)
 
         inputs = arch.prepare_inputs(_build_one_batch(num_frames=33, video_stride=4, valid_len=33))
 
