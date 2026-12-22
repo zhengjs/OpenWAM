@@ -45,6 +45,7 @@ class ClipHandle:
         self._containers: Dict[str, "av.container.InputContainer"] = {}
         self._streams: Dict[str, "av.video.stream.VideoStream"] = {}
         self._frame_ts: Dict[str, np.ndarray] = {}
+        self._frame_pts: Dict[str, np.ndarray] = {}
         self._ego_state = None  # lazy parquet
         self._topics: Dict[str, object] = {}  # lazy parquet, None when the file is absent
         self._calib = None  # lazy json
@@ -63,32 +64,82 @@ class ClipHandle:
             self._streams[cam] = container.streams.video[0]
         return self._containers[cam], self._streams[cam]
 
+    def _frame_pts_array(self, cam: str) -> np.ndarray:
+        """Sorted per-frame presentation timestamps in stream.time_base units (int64)."""
+        cached = self._frame_pts.get(cam)
+        if cached is not None:
+            return cached
+        container, stream = self._open_cam(cam)
+        container.seek(0, stream=stream)
+        pts_list = [pkt.pts for pkt in container.demux(stream) if pkt.pts is not None]
+        pts_list.sort()
+        pts_arr = np.asarray(pts_list, dtype=np.int64)
+        self._frame_pts[cam] = pts_arr
+        return pts_arr
+
     def read_frames(self, cam: str, indices: Sequence[int]) -> List[np.ndarray]:
         """Decode the given frame indices (HWC uint8, video order = index order).
 
-        Indices need not be consecutive, but MUST be ascending (the contract
-        from ingest: ``cam_frame_offsets`` are consecutive ascending). Decode
-        restarts whenever a lower index is requested (short driving clips make
-        the rewind cheap; avoid caching whole videos in RAM).
+        Indices need not be consecutive, but MUST be ascending and unique.
+        Uses keyframe-based seeking to the GOP preceding ``indices[0]`` and
+        falls back to sequential ``seek(0)`` only if any requested frame is
+        missed (e.g. missing/duplicate PTS).
         """
-        if list(indices) != sorted(set(indices)):
+        idx_list = [int(i) for i in indices]
+        if idx_list != sorted(set(idx_list)):
             raise ValueError(f"ClipHandle.read_frames: indices must be ascending & unique, got {list(indices)}")
+        if not idx_list:
+            return []
+
+        pts_arr = self._frame_pts_array(cam)
+        n_frames = len(pts_arr)
+        if idx_list[0] < 0 or idx_list[-1] >= n_frames:
+            bad = [i for i in idx_list if i < 0 or i >= n_frames]
+            raise IndexError(
+                f"ClipHandle: camera {cam!r} of {self.clip_uri} has {n_frames} frames; "
+                f"requested out-of-range indices {bad[:5]}"
+            )
+
         container, stream = self._open_cam(cam)
         out: Dict[int, np.ndarray] = {}
-        container.seek(0, stream=stream)
-        wanted = set(int(i) for i in indices)
-        for pos, frame in enumerate(container.decode(stream)):
-            if pos in wanted:
-                out[pos] = frame.to_ndarray(format="rgb24")
-            if pos >= max(wanted):
-                break
-        missing = sorted(wanted - out.keys())
-        if missing:
-            raise IndexError(
-                f"ClipHandle: camera {cam!r} of {self.clip_uri} has {pos + 1} frames; "
-                f"requested out-of-range indices {missing[:5]}"
-            )
-        return [out[int(i)] for i in indices]
+        wanted_pts = {int(pts_arr[i]): i for i in idx_list}
+
+        if len(wanted_pts) == len(idx_list):
+            min_pts = int(pts_arr[idx_list[0]])
+            max_pts = int(pts_arr[idx_list[-1]])
+            container.seek(min_pts, stream=stream, backward=True, any_frame=False)
+            for frame in container.decode(stream):
+                pts = frame.pts
+                if pts is None:
+                    continue
+                if pts in wanted_pts:
+                    out[wanted_pts[pts]] = frame.to_ndarray(format="rgb24")
+                    if len(out) == len(idx_list):
+                        break
+                if pts >= max_pts:
+                    break
+
+        if len(out) < len(idx_list):
+            # Fallback to sequential decode from frame 0 if seek missed any frame
+            out.clear()
+            wanted = set(idx_list)
+            max_idx = idx_list[-1]
+            container.seek(0, stream=stream)
+            last_pos = -1
+            for pos, frame in enumerate(container.decode(stream)):
+                last_pos = pos
+                if pos in wanted:
+                    out[pos] = frame.to_ndarray(format="rgb24")
+                if pos >= max_idx:
+                    break
+            missing = sorted(wanted - out.keys())
+            if missing:
+                raise IndexError(
+                    f"ClipHandle: camera {cam!r} of {self.clip_uri} has {last_pos + 1} frames; "
+                    f"requested out-of-range indices {missing[:5]}"
+                )
+
+        return [out[i] for i in idx_list]
 
     def frame_timestamps_us(self, cam: str) -> np.ndarray:
         """PTS-derived per-frame timestamps (int64 us); demux-only (no pixel
@@ -96,14 +147,10 @@ class ClipHandle:
         cached = self._frame_ts.get(cam)
         if cached is not None:
             return cached
-        import av
-
-        container, stream = self._open_cam(cam)
+        _, stream = self._open_cam(cam)
         time_base = float(stream.time_base)
-        container.seek(0, stream=stream)
-        pts_list = [pkt.pts for pkt in container.demux(stream) if pkt.pts is not None]
-        pts_list.sort()
-        ts = np.round(np.asarray(pts_list, dtype=np.float64) * time_base * 1e6).astype(np.int64)
+        pts_arr = self._frame_pts_array(cam)
+        ts = np.round(pts_arr.astype(np.float64) * time_base * 1e6).astype(np.int64)
         self._frame_ts[cam] = ts
         return ts
 
