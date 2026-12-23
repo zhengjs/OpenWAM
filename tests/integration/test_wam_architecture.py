@@ -800,78 +800,36 @@ def test_dual_system_idm_architecture_action_cache_tensor_loop_matches_eager_ful
 
 
 @pytest.mark.parametrize(
-    "registry_name, expected_variant",
-    [
-        pytest.param("SingleSystemVanillaArchitecture", "vanilla", id="vanilla"),
-        pytest.param("SingleSystemMoEArchitecture", "moe", id="moe"),
-    ],
-)
-def test_normalize_architecture_spec_single_system(registry_name, expected_variant):
-    from openwam.model.architectures.registry import normalize_architecture_spec
-
-    spec = normalize_architecture_spec(registry_name, {"action_dim": 7})
-    assert spec.framework == "single_system"
-    assert spec.variant == expected_variant
-    assert spec.options == {}
-
-
-@pytest.mark.parametrize(
-    "registry_name, cfg, expected_variant, expected_options",
-    [
-        pytest.param(
-            "DualSystemCrossAttnArchitecture",
-            {"detach_bridge": False},
-            "joint_cross_attn",
-            {"detach_bridge": False},
-            id="joint_cross_attn_detach_false",
-        ),
-        pytest.param("DualSystemSelfAttnArchitecture", None, "joint_self_attn", {}, id="joint_self_attn"),
-    ],
-)
-def test_normalize_architecture_spec_dual_system(registry_name, cfg, expected_variant, expected_options):
-    from openwam.model.architectures.registry import normalize_architecture_spec
-
-    spec = normalize_architecture_spec(registry_name, cfg)
-    assert spec.framework == "dual_system"
-    assert spec.variant == expected_variant
-    assert spec.options == expected_options
-
-
-@pytest.mark.parametrize(
-    "architecture, action_backbone, video_dim, expected_registry, expected_variant, expected_params",
+    "architecture, action_backbone, video_dim, expected_registry, expected_params",
     [
         pytest.param(
             {
-                "framework": "dual_system",
-                "variant": "joint_cross_attn",
+                "name": "DualSystemCrossAttnArchitecture",
                 "detach_bridge": True,
                 "action_dim": 20,
             },
             {"dim": 128, "num_heads": 4},
             256,
             "DualSystemCrossAttnArchitecture",
-            "joint_cross_attn",
             {"detach_bridge": True, "video_dim": 256, "dim": 128},
-            id="dual_system_canonical_fields",
+            id="dual_system_cross_attn",
         ),
         pytest.param(
             {
-                "framework": "single_system",
-                "variant": "moe",
+                "name": "SingleSystemMoEArchitecture",
                 "action_dim": 20,
                 "expert_ffn_dim": 512,
             },
             {},
             192,
             "SingleSystemMoEArchitecture",
-            "moe",
-            {"framework": "single_system", "variant": "moe", "video_dim": 192},
-            id="SingleSystemMoEArchitecture_canonical_fields",
+            {"action_dim": 20, "expert_ffn_dim": 512, "video_dim": 192},
+            id="single_system_moe",
         ),
     ],
 )
-def test_resolve_architecture_config_from_canonical_fields(
-    architecture, action_backbone, video_dim, expected_registry, expected_variant, expected_params
+def test_resolve_architecture_config_by_name(
+    architecture, action_backbone, video_dim, expected_registry, expected_params
 ):
     from types import SimpleNamespace
 
@@ -881,8 +839,7 @@ def test_resolve_architecture_config_from_canonical_fields(
     resolved = resolve_architecture_config(model_cfg, video_dim=video_dim)
 
     assert resolved.registry_name == expected_registry
-    assert resolved.canonical.framework == architecture["framework"]
-    assert resolved.canonical.variant == expected_variant
+    assert "name" not in resolved.params
     for key, value in expected_params.items():
         assert resolved.params[key] == value
 
@@ -890,9 +847,9 @@ def test_resolve_architecture_config_from_canonical_fields(
 def test_register_custom_architecture():
     """Verify that custom architectures can be registered."""
     from openwam.model.architectures.base import BaseWAMArchitecture
-    from openwam.model.architectures.registry import ARCHITECTURE_METADATA, ARCHITECTURE_REGISTRY, register_architecture
+    from openwam.model.architectures.registry import ARCHITECTURE_REGISTRY, ARCHITECTURE_SUPPORT, register_architecture
 
-    @register_architecture("test_custom", framework="test", variant="custom")
+    @register_architecture("test_custom")
     class TestArch(BaseWAMArchitecture):
         def __init__(self, cfg=None):
             super().__init__(cfg)
@@ -909,11 +866,11 @@ def test_register_custom_architecture():
             return ()
 
     assert "test_custom" in ARCHITECTURE_REGISTRY
-    assert "test_custom" in ARCHITECTURE_METADATA
+    assert ARCHITECTURE_SUPPORT["test_custom"].supported
 
     # Cleanup
     del ARCHITECTURE_REGISTRY["test_custom"]
-    ARCHITECTURE_METADATA.pop("test_custom", None)
+    del ARCHITECTURE_SUPPORT["test_custom"]
 
 
 def _make_freeze_stub_arch(**modules):

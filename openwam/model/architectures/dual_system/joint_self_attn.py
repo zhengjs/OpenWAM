@@ -38,8 +38,6 @@ logger = logging.getLogger(__name__)
     "DualSystemSelfAttnArchitecture",
     status="supported",
     note="DualSystem joint self-attention: MoT-style mixed attention at every layer.",
-    framework="dual_system",
-    variant="joint_self_attn",
 )
 class DualSystemSelfAttnArchitecture(BaseWAMArchitecture):
     """DualSystem with true joint self-attention (FastWAM MoT pattern)."""

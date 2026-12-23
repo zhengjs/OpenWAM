@@ -180,9 +180,9 @@ def load_from_checkpoint_dir(
                 "No components or model_path in config; architecture __init__ will attempt to build from config."
             )
 
-    # tri_system / vla: use VLM checkpoint saved in the checkpoint dir instead
-    # of the external training-time path so deploy is self-contained.
-    if resolved_arch.canonical.framework in ("tri_system", "vla"):
+    # Use VLM checkpoint saved in the checkpoint dir instead of the external
+    # training-time path so deploy is self-contained.
+    if "vlm_backbone" in params:
         vlm_cfg = params.get("vlm_backbone", {})
         if not isinstance(vlm_cfg, dict):
             vlm_cfg = OmegaConf.to_container(vlm_cfg, resolve=True) or {}
@@ -193,12 +193,7 @@ def load_from_checkpoint_dir(
             logger.info("Using self-contained VLM checkpoint from %s", vlm_dir)
 
     architecture = build_architecture(resolved_arch.registry_name, params)
-    logger.info(
-        "Architecture: %s (framework=%s variant=%s)",
-        resolved_arch.registry_name,
-        resolved_arch.canonical.framework,
-        resolved_arch.canonical.variant,
-    )
+    logger.info("Architecture: %s", resolved_arch.registry_name)
 
     # 4. Load all weights from checkpoint
     architecture.load_checkpoint(ckpt_path)

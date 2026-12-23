@@ -313,8 +313,7 @@ def test_resolve_architecture_config_merges_action_backbone_fields():
 
     model_cfg = SimpleNamespace(
         architecture={
-            "framework": "dual_system",
-            "variant": "joint_cross_attn",
+            "name": "DualSystemCrossAttnArchitecture",
             "detach_bridge": False,
             "action_dim": 7,
         },
@@ -485,6 +484,7 @@ def test_save_checkpoint_excludes_vlm_backbone():
             super().__init__(cfg=None)
             self.action_head = nn.Linear(16, 8)
             self.vlm_backbone = nn.Linear(16, 32)
+            self.vlm_backbone.manages_own_weights = True
 
         def forward(self, *args, **kwargs):  # pragma: no cover
             raise NotImplementedError
@@ -551,23 +551,6 @@ def test_downsample_video_mask():
     assert latent_mask.shape[0] == 2
     assert not latent_mask[0]  # frames 1-4 valid
     assert latent_mask[1]  # frames 5-8 all padded
-
-
-def test_architecture_variant_strings_for_sampler_guard():
-    """The guard keys on canonical.variant == 'joint_self_attn'; pin the variant
-    string for every architecture so the guard cannot silently drift."""
-    import openwam.model.architectures  # noqa: F401  (run every @register_architecture)
-    from openwam.model.architectures.registry import normalize_architecture_spec
-
-    assert normalize_architecture_spec("DualSystemSelfAttnArchitecture").variant == "joint_self_attn"
-    assert normalize_architecture_spec("TriSystemJointSelfAttnArchitecture").variant == "joint_self_attn"
-    for name in (
-        "DualSystemCrossAttnArchitecture",
-        "DualSystemIDMArchitecture",
-        "SingleSystemVanillaArchitecture",
-        "SingleSystemMoEArchitecture",
-    ):
-        assert normalize_architecture_spec(name).variant != "joint_self_attn"
 
 
 # ==== from test_prepare_accelerate_unwrap.py ====

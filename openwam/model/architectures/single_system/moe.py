@@ -33,8 +33,6 @@ from openwam.model.video_backbone.wan.shared.core.gradient.gradient_checkpoint i
     "SingleSystemMoEArchitecture",
     status="supported",
     note="SingleSystem MoE: action tokens share the video DiT with expert FFN at configured layers.",
-    framework="single_system",
-    variant="moe",
 )
 class SingleSystemMoEArchitecture(BaseWAMArchitecture):
     def __init__(self, cfg=None):

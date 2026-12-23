@@ -31,8 +31,6 @@ from openwam.model.architectures.utils.mask_modes import (
     "SingleSystemVanillaArchitecture",
     status="supported",
     note="SingleSystem vanilla: action tokens share the video DiT with no expert FFN.",
-    framework="single_system",
-    variant="vanilla",  # Also serves as default for framework="single_system" when variant is unset
 )
 class SingleSystemVanillaArchitecture(BaseWAMArchitecture):
     """SingleSystem vanilla: video DiT processes both video and action tokens."""

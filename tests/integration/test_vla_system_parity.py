@@ -143,13 +143,15 @@ def test_registry_variants_all_resolve_to_vla_system_architecture():
 
     from openwam.model import resolve_architecture_config
 
-    for variant in ("system", "oftp", "pi", "groot"):
+    for variant in ("oftp", "pi", "groot", "alondyaw"):
         cfg = SimpleNamespace(
-            architecture={"framework": "vla", "variant": variant, "action_head": {"action_dim": 7}},
+            architecture={"name": "VLASystemArchitecture", "variant": variant, "action_head": {"action_dim": 7}},
             action_backbone=None, video_backbone=None,
             vlm_backbone={"name": "qwen3_vl_vla"},
         )
-        assert resolve_architecture_config(cfg).registry_name == "VLASystemArchitecture"
+        resolved = resolve_architecture_config(cfg)
+        assert resolved.registry_name == "VLASystemArchitecture"
+        assert resolved.params["variant"] == variant
 
 
 def test_connector_override_changes_conditioning(stub_vlm):

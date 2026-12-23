@@ -62,8 +62,6 @@ def _cfg_has(cfg, key) -> bool:
     status="supported",
     note="Tri-system OpenWAM-style: video + shared ActionDiT + understanding via "
     "trimodal joint attention with frozen Qwen3-VL.",
-    framework="tri_system",
-    variant="joint_self_attn",
 )
 class TriSystemJointSelfAttnArchitecture(BaseWAMArchitecture):
     """Three-stream architecture: video + shared action DiT + understanding via MoT.

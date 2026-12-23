@@ -386,8 +386,6 @@ class IDMMoTDriver(DualSystemMoTDriver):
     "DualSystemIDMArchitecture",
     status="supported",
     note="DualSystem IDM: two-stage denoising — video first, then action with frozen video KV.",
-    framework="dual_system",
-    variant="idm",
 )
 class DualSystemIDMArchitecture(BaseWAMArchitecture):
     """DualSystem with Inverse Dynamics Model (IDM) two-stage denoising.

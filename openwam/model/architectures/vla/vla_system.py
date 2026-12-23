@@ -182,11 +182,6 @@ _VARIANTS: dict = {
     "VLASystemArchitecture",
     status="supported",
     note="VLA System: config-driven vlm_backbone + connector + action_head composition (§6.3).",
-    framework="vla",
-    # Owns the whole framework=vla family: ``system`` (canonical) plus the
-    # oftp/pi/groot/alondyaw aliases so legacy (framework=vla, variant=X) configs
-    # resolve here — the preset table carries their behavior.
-    variant=("system", "oftp", "pi", "groot", "alondyaw"),
 )
 class VLASystemArchitecture(BaseVLAArchitecture):
     """Config-driven VLA architecture (absorbs QwenOFT / QwenPI / QwenGR00T).

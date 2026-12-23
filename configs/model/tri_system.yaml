@@ -19,8 +19,7 @@ freeze:
 # understanding_expert stays under `architecture:` (trainable expert forwarded via
 # the architecture block); vlm_backbone is a top-level group like video_backbone.
 architecture:
-  framework: tri_system
-  variant: joint_self_attn   # only joint_self_attn
+  name: TriSystemJointSelfAttnArchitecture
 
   action_dim: 80             # 80 = unified action space (unify_action=true); raw width otherwise (e.g. robotwin eef=20, joint=14)
   use_proprioception: true   # true = dataloader must provide sample["proprio"], appended as one proprio token

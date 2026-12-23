@@ -16,8 +16,7 @@ freeze:
   - video_backbone.video_encoder
 
 architecture:
-  framework: single_system
-  variant: vanilla   # vanilla | moe
+  name: SingleSystemVanillaArchitecture   # SingleSystemVanillaArchitecture | SingleSystemMoEArchitecture
 
   action_dim: 80             # 80 = unified action space (unify_action=true); raw width otherwise (e.g. robotwin eef=20, joint=14)
   use_proprioception: true   # true = dataloader must provide sample["proprio"], encoded as one state token: [video][action][state]

@@ -158,12 +158,7 @@ class OpenWAMTrainer:
                 _apply_debug_num_layers(m, int(debug_num_layers))
             resolved_arch = resolve_architecture_config(m)
             self.architecture = build_architecture(resolved_arch.registry_name, resolved_arch.params)
-        logger.info(
-            "Architecture: %s (framework=%s variant=%s)",
-            resolved_arch.registry_name,
-            resolved_arch.canonical.framework,
-            resolved_arch.canonical.variant,
-        )
+        logger.info("Architecture: %s", resolved_arch.registry_name)
 
         # Device placement: skip .to(device) when initialize_model_on_cpu and a real
         # training Accelerator is present — DeepSpeed's prepare() then handles the move.

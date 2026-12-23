@@ -20,15 +20,12 @@ import pytest
 
 def test_vla_names_registered():
     from openwam.model.architectures.registry import (
-        _FRAMEWORK_VARIANT_INDEX,
         ARCHITECTURE_REGISTRY,
         ARCHITECTURE_SUPPORT,
     )
 
     assert "VLASystemArchitecture" in ARCHITECTURE_REGISTRY
     assert ARCHITECTURE_SUPPORT["VLASystemArchitecture"].supported
-    for variant in ("system", "oftp", "pi", "groot"):
-        assert _FRAMEWORK_VARIANT_INDEX[("vla", variant)] == "VLASystemArchitecture"
 
 
 def test_vla_base_classes_inherit_common_root():
@@ -40,23 +37,20 @@ def test_vla_base_classes_inherit_common_root():
     assert issubclass(BaseVLAArchitecture, BaseWAMArchitecture) is False
 
 
-@pytest.mark.parametrize(
-    "variant,registry_name",
-    [("oftp", "VLASystemArchitecture"), ("pi", "VLASystemArchitecture"), ("groot", "VLASystemArchitecture")],
-)
-def test_vla_resolve_framework_variant(variant, registry_name):
+@pytest.mark.parametrize("variant", ["oftp", "pi", "groot", "alondyaw"])
+def test_vla_resolve_name_and_variant(variant):
     from openwam.model import resolve_architecture_config
 
     model_cfg = SimpleNamespace(
-        architecture={"framework": "vla", "variant": variant, "action_head": {"action_dim": 7}},
+        architecture={"name": "VLASystemArchitecture", "variant": variant, "action_head": {"action_dim": 7}},
         action_backbone=None,
         video_backbone=None,
         vlm_backbone={"name": "qwen3_vl_vla"},
     )
     resolved = resolve_architecture_config(model_cfg)
-    assert resolved.registry_name == registry_name
-    assert resolved.params["framework"] == "vla"
+    assert resolved.registry_name == "VLASystemArchitecture"
     assert resolved.params["variant"] == variant
+    assert "name" not in resolved.params
     # The vlm_backbone group forwards unchanged for the architecture to consume.
     assert resolved.params["vlm_backbone"] == {"name": "qwen3_vl_vla"}
 
@@ -70,7 +64,7 @@ def test_vla_yaml_hydra_composes():
     with initialize_config_dir(config_dir=cfg_dir, version_base=None):
         cfg = compose(config_name="train", overrides=["model=vla", "dataloader=robot/robotwin_vla"])
 
-    assert cfg.model.architecture.framework == "vla"
+    assert cfg.model.architecture.name == "VLASystemArchitecture"
     assert cfg.model.architecture.variant == "oftp"
     assert cfg.model.vlm_backbone.name == "qwen3_vl_vla"
     assert cfg.model.architecture.action_head.action_model_type == "MLP"

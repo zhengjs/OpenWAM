@@ -28,17 +28,10 @@ from openwam.model.compile_options import (
 logger = logging.getLogger(__name__)
 
 
-def _cross_attn_options(cfg) -> dict:
-    return {"detach_bridge": bool(_cfg_get(cfg, "detach_bridge", False))}
-
-
 @register_architecture(
     "DualSystemCrossAttnArchitecture",
     status="supported",
     note="DualSystem joint cross-attention: bridge-collection plan with separate ActionDiT.",
-    framework="dual_system",
-    variant="joint_cross_attn",
-    options_from_cfg=_cross_attn_options,
 )
 class DualSystemCrossAttnArchitecture(BaseWAMArchitecture):
     """DualSystem with bridge cross-attention.
