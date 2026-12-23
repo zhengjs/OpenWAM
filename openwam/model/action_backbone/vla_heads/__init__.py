@@ -9,6 +9,7 @@ builds its head via :func:`build_vla_action_head`, keyed on the
     LayerwiseFM  -> :class:`LayerwiseFlowMatchingActionHead` (QwenPI)
 """
 
+from openwam.model.action_backbone.vla_heads.alondyaw_head import AlonDyawActionHead
 from openwam.model.action_backbone.vla_heads.base import VLAActionHead
 from openwam.model.action_backbone.vla_heads.flow_matching_head import FlowMatchingActionHead
 from openwam.model.action_backbone.vla_heads.layerwise_fm_head import LayerwiseFlowMatchingActionHead
@@ -19,6 +20,7 @@ __all__ = [
     "L1RegressionActionHead",
     "FlowMatchingActionHead",
     "LayerwiseFlowMatchingActionHead",
+    "AlonDyawActionHead",
     "build_vla_action_head",
 ]
 
@@ -81,4 +83,29 @@ def build_vla_action_head(cfg=None, **overrides) -> VLAActionHead:
             num_timestep_buckets=int(merged.get("num_timestep_buckets", 1000)),
             diffusion_model_cfg=merged.get("diffusion_model_cfg"),
         )
-    raise KeyError(f"Unknown VLA action head type '{model_type}'. Available: MLP, DiT-B, DiT-L, LayerwiseFM")
+    if model_type in ("AlonDyawMLP", "AlonDyawLightning"):
+        num_layers = 0 if model_type == "AlonDyawMLP" else int(merged.get("num_decoder_layer", 5))
+        return AlonDyawActionHead(
+            input_channels=int(merged.get("input_channels", 1536)),
+            action_horizon=int(merged.get("action_horizon", 60)),
+            channels_list=merged.get("channels_list"),
+            num_heads=int(merged.get("num_heads", 8)),
+            num_decoder_layer=num_layers,
+            dropout=float(merged.get("dropout", 0.1)),
+            dyaw_output_scale=float(merged.get("dyaw_output_scale", 0.1)),
+            trajectory_frequency=float(merged.get("trajectory_frequency", 10.0)),
+            use_trapezoidal_dyaw=bool(merged.get("use_trapezoidal_dyaw", True)),
+            use_fp32_traj_head=bool(merged.get("use_fp32_traj_head", False)),
+            smooth_l1_beta=float(merged.get("smooth_l1_beta", 0.1)),
+            loss_weight_traj=float(merged.get("loss_weight_traj", 1.5)),
+            loss_weight_vxvy=float(merged.get("loss_weight_vxvy", 0.2)),
+            loss_weight_alon=float(merged.get("loss_weight_alon", 1.0)),
+            loss_weight_dyaw=float(merged.get("loss_weight_dyaw", 20.0)),
+            traj_decay_start_step=int(merged.get("traj_decay_start_step", 6)),
+            traj_decay_gamma=float(merged.get("traj_decay_gamma", 0.976)),
+            output_head_logits=bool(merged.get("output_head_logits", False)),
+        )
+    raise KeyError(
+        f"Unknown VLA action head type '{model_type}'. "
+        "Available: MLP, DiT-B, DiT-L, LayerwiseFM, AlonDyawMLP, AlonDyawLightning"
+    )

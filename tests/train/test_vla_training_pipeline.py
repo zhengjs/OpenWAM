@@ -225,7 +225,16 @@ def test_qwen3_vl_backbone_requires_checkpoint_path():
         Qwen3VLBackbone(checkpoint_path="", load_pretrained=False)
 
 
-@pytest.mark.parametrize("variant,head_type", [("oftp", "MLP"), ("pi", "LayerwiseFM"), ("groot", "DiT-B")])
+@pytest.mark.parametrize(
+    "variant,head_type",
+    [
+        ("oftp", "MLP"),
+        ("pi", "LayerwiseFM"),
+        ("groot", "DiT-B"),
+        ("alondyaw", "AlonDyawLightning"),
+        ("alondyaw", "AlonDyawMLP"),
+    ],
+)
 def test_vla_driving_smoke_variants_end_to_end(tmp_path, tiny_qwen3_vl_dir, variant, head_type):
     storage = tmp_path / f"storage_{variant}"
     out_dir = tmp_path / f"ckpt_{variant}"
@@ -258,6 +267,8 @@ def test_vla_driving_smoke_variants_end_to_end(tmp_path, tiny_qwen3_vl_dir, vari
     batch = collate_training_batch([dataset[0], dataset[1]])
     assert batch.pixel_values_by_cam is not None
     assert set(batch.pixel_values_by_cam.keys()) == set(CAMERA_LAYOUT)
+    assert batch.gt_future_trajectory is not None and batch.gt_future_trajectory.shape == (2, 60, 2)
+    assert batch.gt_future_vxvy is not None and batch.gt_future_vxvy.shape == (2, 60, 2)
 
     acc = accelerate.Accelerator(mixed_precision="no")
     trainer = OpenWAMTrainer(cfg, accelerator=acc, dataset=dataset)

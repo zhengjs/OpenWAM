@@ -173,6 +173,8 @@ def _collate_state_action(ctxs: List[PipelineContext]) -> dict:
         "trajectory_mask": None,
         "gt_future_alon": None,
         "gt_future_dyaw": None,
+        "gt_future_trajectory": None,
+        "gt_future_vxvy": None,
         "ego_current_state": None,
         "obstacles_3d": None,
         "obstacles_mask": None,
@@ -207,6 +209,18 @@ def _collate_state_action(ctxs: List[PipelineContext]) -> dict:
     dyaws = [c.gt_future_dyaw for c in ctxs]
     if _all_or_none("gt_future_dyaw", dyaws):
         kwargs["gt_future_dyaw"] = _stack_equal_shapes(list(dyaws), "gt_future_dyaw")  # [B, T_pred, 1]
+
+    future_trajs = [c.gt_future_trajectory for c in ctxs]
+    if _all_or_none("gt_future_trajectory", future_trajs):
+        kwargs["gt_future_trajectory"] = _stack_equal_shapes(
+            list(future_trajs), "gt_future_trajectory"
+        )  # [B, T_pred, 2]
+
+    future_vxvy = [c.gt_future_vxvy for c in ctxs]
+    if _all_or_none("gt_future_vxvy", future_vxvy):
+        kwargs["gt_future_vxvy"] = _stack_equal_shapes(
+            list(future_vxvy), "gt_future_vxvy"
+        )  # [B, T_pred, 2]
 
     states = [c.ego_current_state for c in ctxs]
     if _all_or_none("ego_current_state", states):

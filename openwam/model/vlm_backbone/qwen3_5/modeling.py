@@ -1949,9 +1949,9 @@ class Qwen3_5TextModel(Qwen3_5PreTrainedModel):
         cache_position: torch.LongTensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> BaseModelOutputWithPast:
-        if (input_ids is None) ^ (inputs_embeds is not None):
+        if input_ids is None and inputs_embeds is None:
             raise ValueError(
-                "You must specify exactly one of input_ids or inputs_embeds"
+                "You must specify at least one of input_ids or inputs_embeds"
             )
 
         if inputs_embeds is None:
@@ -2470,9 +2470,9 @@ class Qwen3_5Model(Qwen3_5PreTrainedModel):
         video_grid_thw (`torch.LongTensor` of shape `(num_videos, 3)`, *optional*):
             The temporal, height and width of feature shape of each video in LLM.
         """
-        if (input_ids is None) ^ (inputs_embeds is not None):
+        if input_ids is None and inputs_embeds is None:
             raise ValueError(
-                "You must specify exactly one of input_ids or inputs_embeds"
+                "You must specify at least one of input_ids or inputs_embeds"
             )
 
         if inputs_embeds is None:

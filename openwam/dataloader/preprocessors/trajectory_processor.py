@@ -29,7 +29,7 @@ from openwam.dataloader.utils.ingest import (
     gt_future_traj_ego,
     nearest_rows,
 )
-from openwam.dataloader.utils.kinematics import integrate_state
+from openwam.utils.kinematics import integrate_state
 from openwam.dataloader.utils.normalization import apply_normalization
 
 logger = logging.getLogger(__name__)

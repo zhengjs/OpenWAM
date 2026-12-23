@@ -234,6 +234,8 @@ class AutoDrivingDataset(BaseDataset):
             # e2e control channels (P3): physical units, absent without the stage.
             gt_future_alon=_as_tensor(data.get(DatasetKey.FUTURE_TRAJECTORY_ALON)),
             gt_future_dyaw=_as_tensor(data.get(DatasetKey.FUTURE_TRAJECTORY_DYAW)),
+            gt_future_trajectory=_as_tensor(data.get(DatasetKey.FUTURE_TRAJECTORY)),
+            gt_future_vxvy=_as_tensor(data.get(DatasetKey.FUTURE_TRAJECTORY_VXVY)),
             ego_current_state=_as_tensor(data.get(DatasetKey.EGO_CURRENT_STATE)),
             obstacles_3d=_as_tensor(data.get(DatasetKey.OBSTACLES_3D)),
             obstacles_mask=_as_tensor(data.get(DatasetKey.OBSTACLES_MASK)),

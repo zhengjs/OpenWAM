@@ -31,6 +31,9 @@ from __future__ import annotations
 
 from typing import Optional
 
+import torch
+import torch.nn as nn
+
 from openwam.model.action_backbone.vla_heads import build_vla_action_head
 from openwam.model.architectures.registry import register_architecture
 from openwam.model.architectures.vla.base_vla import BaseVLAArchitecture, deep_merge_defaults
@@ -144,6 +147,34 @@ _VARIANTS: dict = {
         head_dim_overrides={"cross_attention_dim": "hidden_size"},
         state_in_instruction=False,
     ),
+    "alondyaw": _VariantPreset(
+        defaults={
+            "action_head": {
+                "action_model_type": "AlonDyawLightning",
+                "action_dim": 3,
+                "action_horizon": 60,
+                "trajectory_frequency": 10.0,
+                "use_trapezoidal_dyaw": True,
+                "dyaw_output_scale": 0.1,
+                "num_heads": 8,
+                "num_decoder_layer": 5,
+                "dropout": 0.1,
+                "smooth_l1_beta": 0.1,
+                "loss_weight_traj": 1.5,
+                "loss_weight_vxvy": 0.2,
+                "loss_weight_alon": 1.0,
+                "loss_weight_dyaw": 20.0,
+                "traj_decay_start_step": 6,
+                "traj_decay_gamma": 0.976,
+            },
+            "repeated_diffusion_steps": 1,
+        },
+        connector="last_hidden_trailing_tokens",
+        head_type="AlonDyawLightning",
+        head_type_allowed=("AlonDyawLightning", "AlonDyawMLP"),
+        head_dim_overrides={"input_channels": "hidden_size"},
+        state_in_instruction=False,
+    ),
 }
 
 
@@ -153,9 +184,9 @@ _VARIANTS: dict = {
     note="VLA System: config-driven vlm_backbone + connector + action_head composition (§6.3).",
     framework="vla",
     # Owns the whole framework=vla family: ``system`` (canonical) plus the
-    # oftp/pi/groot aliases so legacy (framework=vla, variant=X) configs
+    # oftp/pi/groot/alondyaw aliases so legacy (framework=vla, variant=X) configs
     # resolve here — the preset table carries their behavior.
-    variant=("system", "oftp", "pi", "groot"),
+    variant=("system", "oftp", "pi", "groot", "alondyaw"),
 )
 class VLASystemArchitecture(BaseVLAArchitecture):
     """Config-driven VLA architecture (absorbs QwenOFT / QwenPI / QwenGR00T).
@@ -198,7 +229,19 @@ class VLASystemArchitecture(BaseVLAArchitecture):
             if hasattr(self.connector, "action_token_id"):
                 self.connector.action_token_id = self.action_token_id
 
+        self.trajectory_embed: Optional[nn.Parameter] = None
+        if getattr(self.action_backbone, "requires_kinematic_supervision", False):
+            self.trajectory_embed = nn.Parameter(
+                torch.empty(1, self.action_backbone.action_horizon, self.vlm_backbone.hidden_size)
+            )
+            nn.init.trunc_normal_(self.trajectory_embed, std=0.02, a=-0.02, b=0.02)
+
     # --- Preset / wiring hooks ---
+
+    def _build_extra_query_embeds(self, batch_size: int) -> Optional[torch.Tensor]:
+        if self.trajectory_embed is None:
+            return None
+        return self.trajectory_embed.expand(batch_size, -1, -1)
 
     def _default_connector(self) -> str:
         return self._preset.connector

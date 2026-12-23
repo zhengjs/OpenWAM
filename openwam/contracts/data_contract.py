@@ -81,6 +81,10 @@ class PipelineContext:
     gt_future_alon: Optional[Tensor] = None
     # [T_pred, 1] raw yaw rate (rad/s).
     gt_future_dyaw: Optional[Tensor] = None
+    # [T_pred, 2] physical ego-frame (x, y) in meters.
+    gt_future_trajectory: Optional[Tensor] = None
+    # [T_pred, 2] physical ego-frame velocity (vx, vy) in m/s.
+    gt_future_vxvy: Optional[Tensor] = None
     # [6] rollout initial condition (x, y, yaw, v, a, dyaw) at the anchor frame.
     ego_current_state: Optional[Tensor] = None
 
@@ -129,6 +133,9 @@ class ModelInputBatch:
     # [B, T_pred, 1] longitudinal acceleration / raw yaw rate.
     gt_future_alon: Optional[Tensor] = None
     gt_future_dyaw: Optional[Tensor] = None
+    # [B, T_pred, 2] physical ego-frame (x, y) / (vx, vy).
+    gt_future_trajectory: Optional[Tensor] = None
+    gt_future_vxvy: Optional[Tensor] = None
     # [B, 6] rollout initial condition (x, y, yaw, v, a, dyaw).
     ego_current_state: Optional[Tensor] = None
 

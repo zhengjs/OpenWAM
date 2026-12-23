@@ -33,7 +33,7 @@ from openwam.dataloader.preprocessors import PreProcessorPipeline
 from openwam.dataloader.preprocessors.constant import DatasetKey
 from openwam.dataloader.preprocessors.navigation_text_processor import FALLBACK_NAV_TEXT
 from openwam.dataloader.preprocessors.trajectory_processor import TrajectoryProcessor
-from openwam.dataloader.utils.kinematics import integrate_state
+from openwam.utils.kinematics import integrate_state
 from openwam.dataloader.utils.synthetic_clip import CAMERA_LAYOUT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

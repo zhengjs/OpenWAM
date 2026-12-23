@@ -241,7 +241,7 @@ class BaseVLAArchitecture(BaseArchitecture):
                 f"{type(self).__name__} requires action_head.action_model_type in "
                 f"{list(allowed)}, got '{model_type}'. Update the yaml action_head block."
             )
-        return default
+        return str(model_type) if model_type is not None else default
 
     # --- Backbone composition ---
 
@@ -286,12 +286,17 @@ class BaseVLAArchitecture(BaseArchitecture):
         total = lambda_action * action_loss
         if vlm_loss is not None:
             total = total + self.vlm_loss_weight * vlm_loss
-        return {
+        result = {
             "loss": total,
             "loss_video": torch.tensor(0.0, device=total.device),
             "loss_action": (lambda_action * action_loss).detach(),
             **({"loss_vlm": vlm_loss.detach()} if vlm_loss is not None else {}),
         }
+        head_components = getattr(self.action_backbone, "last_loss_components", None)
+        if head_components:
+            for k, v in head_components.items():
+                result[k] = v.detach() if isinstance(v, torch.Tensor) else v
+        return result
 
     # --- Unified BaseArchitecture contract (spec_zh.md §6.1) ---
 
@@ -304,6 +309,10 @@ class BaseVLAArchitecture(BaseArchitecture):
         metrics = {"loss_action": float(action_loss.detach().item())}
         if vlm_loss is not None:
             metrics["loss_vlm"] = float(vlm_loss.detach().item())
+        head_components = getattr(self.action_backbone, "last_loss_components", None)
+        if head_components:
+            for k, v in head_components.items():
+                metrics[k] = float(v.detach().item()) if isinstance(v, torch.Tensor) else float(v)
         return SystemOutput(
             total_loss=total,
             action_loss=action_loss,
@@ -342,14 +351,21 @@ class BaseVLAArchitecture(BaseArchitecture):
 
     @torch.no_grad()
     def predict_trajectory(self, batch: ModelInputBatch) -> Tensor:
-        """End-to-end inference returning denormalized (when attached) trajectory tensor."""
+        """End-to-end inference returning denormalized (or physical) trajectory tensor."""
         cond = self.encode_scene_tokens(batch)
         state = self._extract_state(batch)
+        predict_kwargs: dict = {
+            "state": state,
+            "encoder_attention_mask": cond.condition_mask.to(dtype=torch.bool),
+        }
+        if getattr(self.action_backbone, "requires_kinematic_supervision", False) and batch.ego_current_state is not None:
+            predict_kwargs["ego_current_state"] = batch.ego_current_state.to(device=self.device)
         pred = self.action_backbone.predict_action(
             self._head_conditioning(cond),
-            state=state,
-            encoder_attention_mask=cond.condition_mask.to(dtype=torch.bool),
+            **predict_kwargs,
         )
+        if getattr(self.action_backbone, "outputs_physical_units", False):
+            return pred
         if self.normalizer is not None:
             unnorm = self.normalizer.unnormalize(pred.detach().float().cpu().numpy())
             return torch.as_tensor(unnorm, device=pred.device, dtype=pred.dtype)
@@ -371,9 +387,13 @@ class BaseVLAArchitecture(BaseArchitecture):
     # --- Shared plumbing (used by the final flows) ---
 
     def _extract_actions(self, batch: ModelInputBatch, horizon: Optional[int] = None) -> Tensor:
-        if batch.gt_trajectory_norm is None:
+        raw = batch.gt_trajectory_norm
+        if raw is None and getattr(self, "action_backbone", None) is not None:
+            if getattr(self.action_backbone, "requires_kinematic_supervision", False):
+                raw = batch.gt_future_trajectory
+        if raw is None:
             raise ValueError("VLA training requires actions in every sample.")
-        tensor = batch.gt_trajectory_norm.to(device=self.device, dtype=self.dtype)
+        tensor = raw.to(device=self.device, dtype=self.dtype)
         if tensor.dim() == 2:
             tensor = tensor.unsqueeze(0)
         if horizon is not None:
@@ -448,6 +468,150 @@ class BaseVLAArchitecture(BaseArchitecture):
             images = _resize_images(images, obs_image_size)
         return self.vlm_backbone.prepare_vlm_inputs(prompts=instructions, images=images)
 
+    def _build_extra_query_embeds(self, batch_size: int) -> Optional[Tensor]:
+        """Optional learnable query embeddings ([B, Q, H]) appended right of the prompt."""
+        return None
+
+    def _infer_vlm_batch_size(self, vlm_inputs: dict, model_batch: ModelInputBatch) -> int:
+        for key in ("input_ids", "attention_mask"):
+            val = vlm_inputs.get(key)
+            if isinstance(val, Tensor) and val.ndim >= 1:
+                return int(val.shape[0])
+        if model_batch.gt_trajectory_norm is not None:
+            return int(model_batch.gt_trajectory_norm.shape[0])
+        if model_batch.gt_future_trajectory is not None:
+            return int(model_batch.gt_future_trajectory.shape[0])
+        return 1
+
+    def _prepare_inputs_with_queries(
+        self, vlm_inputs: dict, query_embeds: Tensor
+    ) -> tuple[dict[str, Tensor], Optional[Tensor]]:
+        """Append learnable query embeddings ([B, Q, H]) to the right of VLM inputs."""
+        batch = self.vlm_backbone.batch_vlm_inputs(vlm_inputs)
+        model_inputs = self.vlm_backbone._move_inputs(batch)
+        input_ids = model_inputs.get("input_ids")
+        if input_ids is None:
+            raise ValueError("trajectory query embeddings require input_ids in vlm_inputs.")
+        bsz, q_len, _ = query_embeds.shape
+        if input_ids.shape[0] != bsz:
+            raise ValueError(
+                f"query_embeds batch size ({bsz}) != input_ids batch size ({input_ids.shape[0]})"
+            )
+
+        embed_layer = self.vlm_backbone.vlm_model.get_input_embeddings()
+        text_embeds = embed_layer(input_ids)
+        q_embeds = query_embeds.to(device=text_embeds.device, dtype=text_embeds.dtype)
+        model_inputs["inputs_embeds"] = torch.cat([text_embeds, q_embeds], dim=1)
+
+        pad_id = self.vlm_backbone._pad_token_id()
+        pad_ids = torch.full((bsz, q_len), pad_id, dtype=input_ids.dtype, device=input_ids.device)
+        model_inputs["input_ids"] = torch.cat([input_ids, pad_ids], dim=1)
+
+        attn_mask = model_inputs.get("attention_mask")
+        if attn_mask is not None:
+            ones = torch.ones((bsz, q_len), dtype=attn_mask.dtype, device=attn_mask.device)
+            model_inputs["attention_mask"] = torch.cat([attn_mask, ones], dim=1)
+
+        mm_types = model_inputs.get("mm_token_type_ids")
+        if mm_types is not None:
+            zeros = torch.zeros((bsz, q_len), dtype=mm_types.dtype, device=mm_types.device)
+            model_inputs["mm_token_type_ids"] = torch.cat([mm_types, zeros], dim=1)
+
+        return model_inputs, input_ids
+
+    def _forward_vlm_with_queries(
+        self,
+        vlm_inputs: dict,
+        *,
+        num_last_layers: Optional[int],
+        query_embeds: Tensor,
+        with_loss: bool = False,
+        labels: Optional[Tensor] = None,
+    ) -> tuple:
+        """Run the VLM with right-appended query embeddings entirely inside the VLA layer."""
+        model_inputs, orig_input_ids = self._prepare_inputs_with_queries(vlm_inputs, query_embeds)
+        vlm_model = self.vlm_backbone.vlm_model
+        base_model = getattr(vlm_model, "model", None)
+        backend = getattr(self.vlm_backbone, "_model_backend", None)
+        common_kwargs = dict(
+            past_key_values=None,
+            use_cache=False,
+            output_attentions=False,
+            output_hidden_states=True,
+            return_dict=True,
+        )
+
+        logits = None
+        if backend == "hf" and base_model is not None and hasattr(base_model, "compute_3d_position_ids"):
+            # HF Qwen3VLModel rejects passing input_ids and inputs_embeds together.
+            from openwam.model.vlm_backbone.multimodal_merge import MultimodalMerger
+
+            inputs_embeds = model_inputs["inputs_embeds"]
+            input_ids = model_inputs["input_ids"]
+            attention_mask = model_inputs.get("attention_mask")
+            visual_pos_masks = None
+            deepstack_visual_embeds = None
+            if model_inputs.get("pixel_values") is not None:
+                vis_out = base_model.get_image_features(
+                    model_inputs["pixel_values"],
+                    image_grid_thw=model_inputs.get("image_grid_thw"),
+                )
+                image_embeds = vis_out.pooler_output
+                if isinstance(image_embeds, (tuple, list)):
+                    image_embeds = torch.cat(image_embeds, dim=0)
+                merger = MultimodalMerger(image_token_id=vlm_model.config.image_token_id)
+                flat_idx, visual_pos_masks = merger.compute_indices(input_ids)
+                inputs_embeds = merger.merge(inputs_embeds, image_embeds, flat_indices=flat_idx)
+                deepstack_visual_embeds = getattr(vis_out, "deepstack_features", None)
+
+            position_ids = base_model.compute_3d_position_ids(
+                input_ids=input_ids,
+                inputs_embeds=inputs_embeds,
+                attention_mask=attention_mask,
+                image_grid_thw=model_inputs.get("image_grid_thw"),
+                video_grid_thw=model_inputs.get("video_grid_thw"),
+                mm_token_type_ids=model_inputs.get("mm_token_type_ids"),
+            )
+            outputs = base_model.language_model(
+                input_ids=None,
+                inputs_embeds=inputs_embeds,
+                attention_mask=attention_mask,
+                position_ids=position_ids,
+                visual_pos_masks=visual_pos_masks,
+                deepstack_visual_embeds=deepstack_visual_embeds,
+                **common_kwargs,
+            )
+        elif base_model is not None and hasattr(base_model, "language_model"):
+            outputs = base_model(**model_inputs, **common_kwargs)
+        else:
+            # Families whose vision encoder runs inside the outer CausalLM forward (e.g. Qwen2.5-VL).
+            outputs = vlm_model(**model_inputs, **common_kwargs)
+            logits = getattr(outputs, "logits", None)
+
+        hidden_states = outputs.hidden_states
+        hidden = list(hidden_states[-num_last_layers:]) if num_last_layers else hidden_states[-1]
+        attention_mask = model_inputs.get("attention_mask")
+        if not with_loss:
+            return hidden, attention_mask
+
+        if logits is None:
+            logits = vlm_model.lm_head(outputs.last_hidden_state)
+        eff_labels = labels if labels is not None else vlm_inputs.get("vlm_labels")
+        if eff_labels is None:
+            eff_labels = orig_input_ids.to(device=logits.device)
+        else:
+            eff_labels = eff_labels.to(device=logits.device)
+        if eff_labels.shape[1] < logits.shape[1]:
+            ignore_tail = torch.full(
+                (eff_labels.shape[0], logits.shape[1] - eff_labels.shape[1]),
+                -100,
+                dtype=eff_labels.dtype,
+                device=logits.device,
+            )
+            eff_labels = torch.cat([eff_labels, ignore_tail], dim=1)
+        sum_ce, n_tokens = self.vlm_backbone._ce_sum_and_count(logits, eff_labels)
+        return hidden, attention_mask, sum_ce, n_tokens
+
     def _encode(
         self,
         model_batch: ModelInputBatch,
@@ -457,9 +621,18 @@ class BaseVLAArchitecture(BaseArchitecture):
     ) -> tuple:
         """Build VLM inputs and run the VLM; returns (hidden, attention_mask, vlm_inputs)."""
         vlm_inputs = self._build_vlm_inputs(model_batch, obs_image_size=obs_image_size)
-        hidden, attention_mask = self.vlm_backbone.forward_hidden_states(
-            vlm_inputs, num_last_layers=num_last_layers
-        )
+        extra_queries = self._build_extra_query_embeds(self._infer_vlm_batch_size(vlm_inputs, model_batch))
+        if extra_queries is not None:
+            hidden, attention_mask = self._forward_vlm_with_queries(
+                vlm_inputs,
+                num_last_layers=num_last_layers,
+                query_embeds=extra_queries,
+                with_loss=False,
+            )
+        else:
+            hidden, attention_mask = self.vlm_backbone.forward_hidden_states(
+                vlm_inputs, num_last_layers=num_last_layers
+            )
         return hidden, attention_mask, vlm_inputs
 
     # --- Training flow (§6.5 single-backward composition) ---
@@ -470,9 +643,27 @@ class BaseVLAArchitecture(BaseArchitecture):
         ``vlm_loss_weight > 0``. Uses a single VLM forward pass when supported."""
         num_last_layers = self._num_last_layers()
         vlm_inputs = self._build_vlm_inputs(model_batch)
+        extra_queries = self._build_extra_query_embeds(self._infer_vlm_batch_size(vlm_inputs, model_batch))
 
         vlm_loss = None
-        if self.vlm_loss_weight > 0 and hasattr(self.vlm_backbone, "forward_hidden_states_and_loss"):
+        if extra_queries is not None:
+            if self.vlm_loss_weight > 0:
+                hidden, attention_mask, sum_ce, n_tokens = self._forward_vlm_with_queries(
+                    vlm_inputs,
+                    num_last_layers=num_last_layers,
+                    query_embeds=extra_queries,
+                    with_loss=True,
+                    labels=vlm_inputs.get("vlm_labels"),
+                )
+                vlm_loss = _global_token_mean(sum_ce, n_tokens)
+            else:
+                hidden, attention_mask = self._forward_vlm_with_queries(
+                    vlm_inputs,
+                    num_last_layers=num_last_layers,
+                    query_embeds=extra_queries,
+                    with_loss=False,
+                )
+        elif self.vlm_loss_weight > 0 and hasattr(self.vlm_backbone, "forward_hidden_states_and_loss"):
             hidden, attention_mask, sum_ce, n_tokens = self.vlm_backbone.forward_hidden_states_and_loss(
                 vlm_inputs,
                 num_last_layers=num_last_layers,
@@ -515,6 +706,25 @@ class BaseVLAArchitecture(BaseArchitecture):
         }
         if sample_weights is not None:
             head_kwargs["sample_weights"] = sample_weights
+        if getattr(self.action_backbone, "requires_kinematic_supervision", False):
+            for field_name in (
+                "gt_future_trajectory",
+                "gt_future_vxvy",
+                "gt_future_alon",
+                "gt_future_dyaw",
+                "ego_current_state",
+            ):
+                val = getattr(model_batch, field_name, None)
+                if val is not None:
+                    val = val.to(device=self.device)
+                    if times > 1:
+                        val = val.repeat(times, *([1] * (val.ndim - 1)))
+                head_kwargs[field_name] = val
+            if model_batch.trajectory_mask is not None:
+                mask = model_batch.trajectory_mask.to(device=self.device)
+                if times > 1:
+                    mask = mask.repeat(times, *([1] * (mask.ndim - 1)))
+                head_kwargs["action_mask"] = mask
         action_loss = self.action_backbone.compute_loss(
             self._head_conditioning(cond),
             actions,

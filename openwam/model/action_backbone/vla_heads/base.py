@@ -33,6 +33,9 @@ class VLAActionHead(nn.Module, ABC):
     - :class:`LayerwiseFlowMatchingActionHead` — list of per-layer (B, L, H)
     """
 
+    outputs_physical_units: bool = False
+    requires_kinematic_supervision: bool = False
+
     @property
     @abstractmethod
     def action_dim(self) -> int:

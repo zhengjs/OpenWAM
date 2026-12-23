@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from openwam.dataloader.utils.kinematics import integrate_state
+from openwam.utils.kinematics import integrate_state
 
 E2E_UTILS = Path(__file__).resolve().parents[3] / "e2e_planner" / "alon_dyaw_utils.py"
 
@@ -44,7 +44,7 @@ def _seeded_e2e_traj(torch, alon, dyaw, state, dt):
     traj[0, 0, 4] = state[3]  # v0
     traj[0, 1:, 5] = torch.as_tensor(alon, dtype=torch.float32)
     traj[0, 1:, 3] = torch.as_tensor(dyaw, dtype=torch.float32)
-    traj[0, 1:, 7] = torch.as_tensor(jerk, dtype=torch.float32)
+    traj[0, :-1, 7] = torch.as_tensor(jerk, dtype=torch.float32)
     return traj
 
 
@@ -114,7 +114,7 @@ def test_jerk_column_is_the_acceleration_difference():
     alon = np.array([1.0, 2.0, 0.0], dtype=np.float64)
     state = np.array([0.0, 0.0, 0.0, 5.0, 0.5, 0.0])
     traj = integrate_state(alon, np.zeros(3), state, 0.1)
-    assert np.allclose(traj[1:, 7], np.array([(1.0 - 0.5) / 0.1, 1.0 / 0.1, -2.0 / 0.1]), atol=1e-5)
+    assert np.allclose(traj[:-1, 7], np.array([(1.0 - 0.5) / 0.1, 1.0 / 0.1, -2.0 / 0.1]), atol=1e-5)
     assert np.allclose(traj[1:, 5], alon, atol=1e-6)  # control channels pass through
 
 

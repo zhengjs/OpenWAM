@@ -8,6 +8,9 @@ from openwam.model.architectures.connectors.last_hidden_tokens import (
     LastHiddenTokensConnector,
     gather_action_token_embeddings,
 )
+from openwam.model.architectures.connectors.last_hidden_trailing_tokens import (
+    LastHiddenTrailingTokensConnector,
+)
 from openwam.model.architectures.connectors.registry import (
     CONNECTOR_REGISTRY,
     build_connector,
@@ -21,6 +24,7 @@ __all__ = [
     "register_connector",
     "LayerwiseHiddenConnector",
     "LastHiddenTokensConnector",
+    "LastHiddenTrailingTokensConnector",
     "LastHiddenCrossAttnConnector",
     "gather_action_token_embeddings",
 ]
