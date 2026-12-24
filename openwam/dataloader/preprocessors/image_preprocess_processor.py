@@ -23,7 +23,7 @@ import numpy as np
 from PIL import Image
 
 from openwam.dataloader.preprocessors.base import BasePreprocessor
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 from openwam.dataloader.utils.video_augment import VideoColorJitter, color_jitter_enabled
 
 logger = logging.getLogger(__name__)

@@ -4,7 +4,7 @@ import pytest
 
 from openwam.contracts.config_schema import PreprocessorChainConfig, ProcessorSpec
 from openwam.dataloader.preprocessors import PreProcessorPipeline
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 
 
 class StubTokenizer:

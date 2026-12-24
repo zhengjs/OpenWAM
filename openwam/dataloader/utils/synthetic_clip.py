@@ -33,7 +33,9 @@ CAMERA_RESOLUTIONS: dict[str, tuple[int, int]] = {
     "cam_rear_right": (256, 384),    # rear-right
     "cam_rear": (128, 256),          # rear
 }
-CAMERA_LAYOUT: tuple[str, ...] = tuple(CAMERA_RESOLUTIONS)
+from openwam.utils.constant import CAM_ORDER
+
+CAMERA_LAYOUT: tuple[str, ...] = CAM_ORDER
 
 # Deterministic per-cam base color so decoded frames are distinguishable per
 # camera without shipping real imagery (flat fill keeps the H.264 encode cheap).

@@ -16,7 +16,7 @@ from openwam.dataloader.preprocessors import (
     build_preprocessor_chain,
     list_registered_preprocessors,
 )
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 
 
 def test_registry_has_all_builtins():

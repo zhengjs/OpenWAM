@@ -13,7 +13,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 from openwam.dataloader.preprocessors.trajectory_processor import TrajectoryProcessor
 from openwam.dataloader.utils.ingest import gt_future_traj_ego
 

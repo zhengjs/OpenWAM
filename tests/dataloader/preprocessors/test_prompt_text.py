@@ -3,7 +3,7 @@
 import numpy as np
 import torch
 
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 from openwam.dataloader.preprocessors.prompt_text_processor import PromptTextProcessor
 
 TEMPLATE = (

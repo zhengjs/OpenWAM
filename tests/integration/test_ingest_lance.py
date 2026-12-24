@@ -109,7 +109,7 @@ def test_build_driving_index_writes_lance(storage):
 
 def test_ingest_state_stats_match_trajectory_processor(storage):
     """ingest samples the local ego state with the same rules as TrajectoryProcessor."""
-    from openwam.dataloader.preprocessors.constant import DatasetKey
+    from openwam.utils.constant import DatasetKey
     from openwam.dataloader.preprocessors.trajectory_processor import TrajectoryProcessor
     from openwam.dataloader.utils.ingest import build_driving_index
 

@@ -30,7 +30,7 @@ from openwam.contracts.config_schema import (
 from openwam.dataloader.dataset.driving.autodriving_dataset import AutoDrivingDataset
 from openwam.dataloader.dataset.driving.dummy_dataset import DummyDrivingDataset
 from openwam.dataloader.preprocessors import PreProcessorPipeline
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 from openwam.dataloader.preprocessors.navigation_text_processor import FALLBACK_NAV_TEXT
 from openwam.dataloader.preprocessors.trajectory_processor import TrajectoryProcessor
 from openwam.utils.kinematics import integrate_state

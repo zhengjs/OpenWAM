@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 from openwam.dataloader.preprocessors.navigation_geometry_processor import NavigationGeometryProcessor
 
 

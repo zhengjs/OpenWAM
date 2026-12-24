@@ -22,7 +22,7 @@ from typing import Optional
 import numpy as np
 
 from openwam.dataloader.preprocessors.base import BasePreprocessor
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 
 logger = logging.getLogger(__name__)
 

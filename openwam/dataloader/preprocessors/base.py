@@ -25,7 +25,7 @@ from __future__ import annotations
 from typing import List, Optional
 
 from openwam.contracts.config_schema import PreprocessorChainConfig
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 
 
 __all__ = ["BasePreprocessor", "PreProcessorPipeline"]

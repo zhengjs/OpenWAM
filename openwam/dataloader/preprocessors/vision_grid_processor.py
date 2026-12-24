@@ -23,7 +23,7 @@ from typing import Dict, Tuple
 import torch
 
 from openwam.dataloader.preprocessors.base import BasePreprocessor
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 
 __all__ = ["VisionGridProcessor"]
 

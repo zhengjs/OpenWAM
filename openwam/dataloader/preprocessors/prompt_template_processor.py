@@ -27,7 +27,7 @@ from typing import Dict, List, Optional
 import numpy as np
 
 from openwam.dataloader.preprocessors.base import BasePreprocessor
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey, order_camera_keys
 
 __all__ = ["PromptTemplateProcessor"]
 
@@ -170,8 +170,8 @@ class PromptTemplateProcessor(BasePreprocessor):
         ):
             value = data.get(key)
             if value:
-                return list(value.keys())
-        return list(self.camera_keys)
+                return order_camera_keys(value.keys())
+        return order_camera_keys(self.camera_keys)
 
     def _num_frames(self, data: dict) -> int:
         if self.num_past_frames is not None:

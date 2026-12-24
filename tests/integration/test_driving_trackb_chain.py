@@ -11,7 +11,7 @@ from openwam.contracts.config_schema import PreprocessorChainConfig, ProcessorSp
 from openwam.dataloader.utils.clip_reader import ClipReader
 from openwam.dataloader.preprocessors import PreProcessorPipeline
 from tests.integration.conftest_driving import build_synthetic_clip
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 
 
 @pytest.fixture(scope="module")

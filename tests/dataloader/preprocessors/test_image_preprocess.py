@@ -5,7 +5,7 @@ import copy
 import numpy as np
 import pytest
 
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 from openwam.dataloader.preprocessors.image_preprocess_processor import ImagePreprocessProcessor
 
 

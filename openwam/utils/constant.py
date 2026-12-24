@@ -12,6 +12,40 @@ directly as dict keys.
 
 from __future__ import annotations
 
+from typing import Iterable, List, Optional, Sequence
+
+#: Canonical driving surround-camera order shared across data preprocessing,
+#: prompt construction, collation, and multi-view vision packing.
+CAM_ORDER: tuple[str, ...] = (
+    "cam_front",
+    "cam_front_tele",
+    "cam_front_left",
+    "cam_front_right",
+    "cam_rear_left",
+    "cam_rear_right",
+    "cam_rear",
+)
+
+
+def order_camera_keys(keys: Iterable[str], camera_order: Optional[Sequence[str]] = None) -> List[str]:
+    """Return ``keys`` ordered deterministically by ``camera_order`` (default ``CAM_ORDER``).
+
+    When ``camera_order`` is explicitly given, enforces an exact set match
+    against ``keys``. When falling back to ``CAM_ORDER``, canonical cameras
+    appear first in ``CAM_ORDER`` order and any extra/custom camera names follow
+    in sorted order (independent of dict insertion order).
+    """
+    key_list = list(keys)
+    key_set = set(key_list)
+    if camera_order is not None:
+        missing = set(camera_order) - key_set
+        extra = key_set - set(camera_order)
+        if missing or extra:
+            raise ValueError(f"camera_order mismatch: missing={sorted(missing)}, extra={sorted(extra)}")
+        return list(camera_order)
+    rank = {cam: i for i, cam in enumerate(CAM_ORDER)}
+    return sorted(key_list, key=lambda cam: (0, rank[cam]) if cam in rank else (1, cam))
+
 
 class DatasetKey:
     """Every dict key that crosses a preprocessor-chain boundary."""

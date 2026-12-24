@@ -35,6 +35,7 @@ import torch
 from torch import Tensor
 
 from openwam.contracts.data_contract import ModelInputBatch, PipelineContext
+from openwam.utils.constant import order_camera_keys
 
 __all__ = ["collate_pipeline_contexts"]
 
@@ -94,9 +95,7 @@ def _collate_visuals(ctxs: List[PipelineContext], camera_order: Optional[List[st
                     f"collate: camera set mismatch at sample {i}: "
                     f"{sorted(cams)} vs reference {sorted(reference)}"
                 )
-        order = list(camera_order) if camera_order is not None else list(by_cam[0].keys())
-        if set(order) != reference:
-            raise ValueError(f"collate: camera_order {order} does not match sample cameras {sorted(reference)}")
+        order = order_camera_keys(reference, camera_order)
         merged: Dict[str, Tensor] = {}
         for cam in order:
             per_cam = [d[cam] for d in by_cam]  # each [T_obs, C, H_cam, W_cam]

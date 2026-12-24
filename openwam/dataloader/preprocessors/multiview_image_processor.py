@@ -26,7 +26,7 @@ from PIL import Image
 
 from openwam.dataloader.preprocessors.base import BasePreprocessor
 from openwam.dataloader.utils.multiview import assemble_multiview_layout
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey, order_camera_keys
 
 __all__ = ["MultiViewImageProcessor"]
 
@@ -136,7 +136,9 @@ class MultiViewImageProcessor(BasePreprocessor):
 
     def _per_cam_tensors(self, raw_images: Dict[str, np.ndarray]) -> Dict[str, torch.Tensor]:
         out: Dict[str, torch.Tensor] = {}
-        for cam, frames in raw_images.items():
+        cam_order = self.camera_layout if (self.camera_layout and set(self.camera_layout) == set(raw_images)) else None
+        for cam in order_camera_keys(raw_images, cam_order):
+            frames = raw_images[cam]
             tensor = torch.from_numpy(np.ascontiguousarray(_scale(frames, self.normalize)))
             out[cam] = tensor.permute(0, 3, 1, 2)  # [T, C, H, W]
         return out
@@ -146,7 +148,8 @@ class MultiViewImageProcessor(BasePreprocessor):
         factor = p * m
         all_patches: List[np.ndarray] = []
         grids: List[List[int]] = []
-        for cam in sorted(raw_images):
+        cam_order = self.camera_layout if (self.camera_layout and set(self.camera_layout) == set(raw_images)) else None
+        for cam in order_camera_keys(raw_images, cam_order):
             for frame in raw_images[cam]:
                 h, w = frame.shape[:2]
                 th, tw = max(1, round(h / factor)) * factor, max(1, round(w / factor)) * factor

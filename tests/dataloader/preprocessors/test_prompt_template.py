@@ -3,9 +3,8 @@
 import numpy as np
 
 from openwam.dataloader.preprocessors import prompt_template_processor as pt
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 from openwam.dataloader.preprocessors.prompt_template_processor import (
-    MEMORY_TEXT,
     SUGGESTION_TEXT,
     SYSTEM_TEXT,
     PromptTemplateProcessor,
@@ -24,19 +23,19 @@ def _data(**extra):
     return data
 
 
-def test_skeleton_contains_fixed_head_memory_and_assistant():
+def test_skeleton_contains_fixed_head_and_assistant():
     template = _proc(enable_random_shuffle=False).process(_data())[DatasetKey.PROMPT_TEMPLATE]
     assert template.startswith(SYSTEM_TEXT)
-    assert MEMORY_TEXT in template
+    assert "Please predict the future 6 seconds accelerations with intervals of 0.25 seconds." in template
     assert template.rstrip().endswith("<|im_start|>assistant\n<traj_start><traj_end>")
 
 
-def test_camera_segment_uses_token_lengths():
+def test_camera_segment_uses_camera_placeholders():
     template = _proc(enable_random_shuffle=False).process(_data())[DatasetKey.PROMPT_TEMPLATE]
     assert "Your past 4 frame multi-view images" in template
-    assert "<|vision_start|><CAM_0:16><|vision_end|>" in template
-    assert "<|vision_start|><CAM_1:8><|vision_end|>" in template
-    assert "<cam_front_start>" in template and "<cam_rear_end>" in template
+    assert "<cam_front_start><|vision_start|><cam_front><|vision_end|><cam_front_end>" in template
+    assert "<cam_rear_start><|vision_start|><cam_rear><|vision_end|><cam_rear_end>" in template
+    assert template.index("<cam_front>") < template.index("<cam_rear>")
     assert "<cam_cam_front_start>" not in template  # no doubled prefix
 
 

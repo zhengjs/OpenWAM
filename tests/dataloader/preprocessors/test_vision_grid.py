@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 from openwam.dataloader.preprocessors.vision_grid_processor import VisionGridProcessor
 
 

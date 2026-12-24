@@ -23,7 +23,7 @@ import numpy as np
 
 from openwam.dataloader.utils.clip_reader import ClipReader
 from openwam.dataloader.preprocessors.base import BasePreprocessor
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 
 __all__ = ["VideoDecodeProcessor"]
 

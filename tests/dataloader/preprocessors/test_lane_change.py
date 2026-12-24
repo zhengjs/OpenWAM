@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 from openwam.dataloader.preprocessors.lane_change_processor import LaneChangeProcessor
 
 

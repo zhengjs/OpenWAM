@@ -19,6 +19,7 @@ from openwam.model.vlm_backbone.vision_types import (
     VisionOutput,
     VisionSlotMeta,
 )
+from openwam.utils.constant import order_camera_keys
 
 __all__ = ["MultiViewPackingMixin"]
 
@@ -130,14 +131,7 @@ class MultiViewPackingMixin:
         else:
             if not pixel_values_by_cam:
                 raise ValueError("pack_multiview_frames: empty pixel_values_by_cam")
-            if camera_order is not None:
-                missing = set(camera_order) - set(pixel_values_by_cam.keys())
-                extra = set(pixel_values_by_cam.keys()) - set(camera_order)
-                if missing or extra:
-                    raise ValueError(f"camera_order mismatch: missing={sorted(missing)}, extra={sorted(extra)}")
-                cam_names = list(camera_order)
-            else:
-                cam_names = list(pixel_values_by_cam.keys())
+            cam_names = order_camera_keys(pixel_values_by_cam.keys(), camera_order)
             cam_items = [(cam, pixel_values_by_cam[cam]) for cam in cam_names]
 
         first = cam_items[0][1]

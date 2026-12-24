@@ -20,7 +20,7 @@ import numpy as np
 import torch
 
 from openwam.dataloader.preprocessors.base import BasePreprocessor
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 from openwam.dataloader.utils.clip_reader import ClipReader
 from openwam.dataloader.utils.driving_stats import _MODE_TO_INTERNAL, load_dataset_statistics
 from openwam.dataloader.utils.ingest import (

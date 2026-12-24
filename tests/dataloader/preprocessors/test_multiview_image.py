@@ -6,7 +6,7 @@ import torch
 
 from openwam.contracts.config_schema import PreprocessorChainConfig, ProcessorSpec
 from openwam.dataloader.preprocessors import PreProcessorPipeline
-from openwam.dataloader.preprocessors.constant import DatasetKey
+from openwam.utils.constant import DatasetKey
 
 T, H, W = 2, 60, 80
 CAMS = ["cam_front", "cam_left", "cam_rear"]
