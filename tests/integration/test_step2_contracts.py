@@ -18,7 +18,9 @@ import torch.nn.functional as F
 from openwam.contracts.data_contract import ModelInputBatch
 from openwam.contracts.model_contract import ConnectorOutput, SystemOutput
 from openwam.model.vlm_backbone.base import VlmBackbone
-from openwam.model.vlm_backbone.qwen_pack import expand_qwen_image_placeholders, pack_qwen_vision_tensors
+from openwam.model.vlm_backbone.sequence_builder import SequenceBuilder
+from openwam.model.vlm_backbone.vision_packer import pack_multiview_frames
+from openwam.model.vlm_backbone.vision_types import VisionSlotMeta
 
 
 # ---------------------------------------------------------------------------
@@ -36,15 +38,15 @@ def test_pack_qwen_vision_tensors_matches_hf_patchify():
     side = torch.randint(0, 256, (b, t, 3, 32, 64), dtype=torch.uint8)
     mean, std = (0.5, 0.5, 0.5), (0.5, 0.5, 0.5)
 
-    packed, grid_thw, per_sample = pack_qwen_vision_tensors(
-        pixel_values_by_cam={"cam_front": front, "cam_left": side},
+    vis = pack_multiview_frames(
+        pixel_values_by_cam={"cam_front": front[:, -1:], "cam_left": side[:, -1:]},
         patch_size=16,
         temporal_patch_size=2,
         merge_size=2,
         image_mean=mean,
         image_std=std,
-        use_last_frame_only=True,
     )
+    packed, grid_thw, per_sample = vis.pixel_values, vis.grid_thw, vis.per_sample_slots
 
     # Expected grids: cam_front 64x96 -> [1, 4, 6] (24 patches); cam_left 32x64 -> [1, 2, 4] (8 patches)
     assert grid_thw.tolist() == [[1, 4, 6], [1, 2, 4], [1, 4, 6], [1, 2, 4]]
@@ -63,12 +65,15 @@ def test_pack_qwen_vision_tensors_matches_hf_patchify():
 
 
 def test_expand_qwen_image_placeholders():
-    out = expand_qwen_image_placeholders(
-        "<|vision_start|><|image_pad|><|vision_end|><|vision_start|><|image_pad|><|vision_end|>go",
-        [(1, 4, 6), (1, 2, 4)],
-        merge_size=2,
-        placeholder="<|vision_start|><|image_pad|><|vision_end|>",
-    )
+    builder = SequenceBuilder(processor=None)
+    slots = [
+        VisionSlotMeta(sample_idx=0, cam_name="cam_front", grid_t=1, grid_h=4, grid_w=6, merged_tokens=24 // 4),
+        VisionSlotMeta(sample_idx=0, cam_name="cam_left", grid_t=1, grid_h=2, grid_w=4, merged_tokens=8 // 4),
+    ]
+    out = builder.render_texts(
+        ["<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|><|vision_start|><|image_pad|><|vision_end|>go"],
+        [slots],
+    )[0]
     assert out.count("<|image_pad|>") == (24 // 4) + (8 // 4)
     assert out.endswith("go")
 
@@ -105,10 +110,11 @@ class _SinglePassStubVLM(VlmBackbone):
             pv = batch.pixel_values
             grid = batch.image_grid_thw
         else:
-            pv, grid, _ = pack_qwen_vision_tensors(
+            vis = pack_multiview_frames(
                 pixel_values=batch.pixel_values,
                 pixel_values_by_cam=batch.pixel_values_by_cam,
             )
+            pv, grid = vis.pixel_values, vis.grid_thw
         if batch.input_ids is not None:
             ids = batch.input_ids
             mask = batch.attention_mask if batch.attention_mask is not None else torch.ones_like(ids)
