@@ -1,17 +1,16 @@
-"""Abstract base interface for pluggable vision encoders."""
+"""Abstract base interface for pluggable vision encoders.
+
+``forward(pixel_values, grid_thw)`` intentionally uses a pure-tensor signature
+so each vision encoder can be exported directly as an ONNX / TensorRT subgraph.
+"""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import List
+from typing import List, Optional, Tuple
 
 import torch.nn as nn
-
-from openwam.model.vlm_backbone.vision_types import (
-    MultiViewVisionBatch,
-    VisionOutput,
-    VisionSlotMeta,
-)
+from torch import Tensor
 
 __all__ = ["BaseVisionEncoder"]
 
@@ -39,10 +38,6 @@ class BaseVisionEncoder(nn.Module, ABC):
     def out_hidden_size(self) -> int:
         """Channel width of emitted visual tokens."""
 
-    def output_slots(self, batch: MultiViewVisionBatch) -> List[List[VisionSlotMeta]]:
-        """Per-sample output slots emitted by :meth:`forward`."""
-        return batch.per_sample_slots
-
     @abstractmethod
-    def forward(self, batch: MultiViewVisionBatch) -> VisionOutput:
-        """Encode packed multi-view pixels into merged visual tokens."""
+    def forward(self, pixel_values: Tensor, grid_thw: Tensor) -> Tuple[Tensor, Optional[List[Tensor]]]:
+        """Encode packed patches into ``(merged_tokens, deepstack_embeds)``."""

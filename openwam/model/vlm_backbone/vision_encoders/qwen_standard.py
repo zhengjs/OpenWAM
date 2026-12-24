@@ -2,25 +2,38 @@
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Optional, Sequence, Tuple
 
 import torch
 from torch import Tensor
 
 from openwam.model.vlm_backbone.vision_encoders.base import BaseVisionEncoder
+from openwam.model.vlm_backbone.vision_encoders.multiview_mixin import MultiViewPackingMixin
 from openwam.model.vlm_backbone.vision_encoders.registry import register_vision_encoder
-from openwam.model.vlm_backbone.vision_types import MultiViewVisionBatch, VisionOutput
 
 __all__ = ["QwenStandardVisionEncoder"]
 
 
 @register_vision_encoder("qwen_standard_vision")
-class QwenStandardVisionEncoder(BaseVisionEncoder):
-    """Wrap a native Qwen vision tower (Qwen2.5-VL / Qwen3-VL / Qwen3.5)."""
+class QwenStandardVisionEncoder(MultiViewPackingMixin, BaseVisionEncoder):
+    """Wrap a native or HF Qwen vision tower (Qwen2.5-VL / Qwen3-VL / Qwen3.5).
 
-    def __init__(self, vision_model: torch.nn.Module):
+    ``forward(pixel_values, grid_thw)`` uses a pure-tensor signature for direct
+    ONNX / TensorRT export; multi-view packing and ``VisionOutput`` wrapping
+    live in :class:`MultiViewPackingMixin`.
+    """
+
+    def __init__(
+        self,
+        vision_model: torch.nn.Module,
+        *,
+        image_mean: Sequence[float] = (0.5, 0.5, 0.5),
+        image_std: Sequence[float] = (0.5, 0.5, 0.5),
+    ):
         super().__init__()
         self.vision_model = vision_model
+        self.image_mean = tuple(float(x) for x in image_mean)
+        self.image_std = tuple(float(x) for x in image_std)
 
     @property
     def _cfg(self):
@@ -58,6 +71,13 @@ class QwenStandardVisionEncoder(BaseVisionEncoder):
         return int(getattr(cfg, "hidden_size", 0))
 
     @property
+    def device(self) -> torch.device:
+        try:
+            return next(self.vision_model.parameters()).device
+        except StopIteration:
+            return torch.device("cpu")
+
+    @property
     def dtype(self) -> torch.dtype:
         if hasattr(self.vision_model, "dtype"):
             return self.vision_model.dtype
@@ -66,13 +86,12 @@ class QwenStandardVisionEncoder(BaseVisionEncoder):
         except StopIteration:
             return torch.float32
 
-    def forward(self, batch: MultiViewVisionBatch) -> VisionOutput:
-        pixels = batch.pixel_values.to(dtype=self.dtype)
-        result = self.vision_model(pixels, grid_thw=batch.grid_thw)
+    def forward(self, pixel_values: Tensor, grid_thw: Tensor) -> Tuple[Tensor, Optional[List[Tensor]]]:
+        """Pure-tensor forward: ``(pixel_values, grid_thw) -> (merged_tokens, deepstack_embeds)``."""
+        pixels = pixel_values.to(dtype=self.dtype)
+        result = self.vision_model(pixels, grid_thw=grid_thw)
 
         deepstack: Optional[List[Tensor]] = None
-        if isinstance(result, VisionOutput):
-            return result
         if isinstance(result, tuple):
             merged = result[0]
             if len(result) > 1 and result[1] is not None:
@@ -87,16 +106,4 @@ class QwenStandardVisionEncoder(BaseVisionEncoder):
         else:
             merged = result
 
-        counts = [int(s.merged_tokens) for s in batch.slots]
-        expected_total = sum(counts)
-        if merged.shape[0] != expected_total:
-            raise ValueError(
-                f"Vision encoder emitted {merged.shape[0]} merged tokens, "
-                f"expected {expected_total} from slot metadata"
-            )
-        return VisionOutput(
-            merged_tokens=merged,
-            slot_token_counts=counts,
-            out_slots=list(batch.slots),
-            deepstack_embeds=deepstack,
-        )
+        return merged, deepstack

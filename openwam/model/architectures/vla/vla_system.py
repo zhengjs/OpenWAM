@@ -1,30 +1,9 @@
-# Copyright 2025 starVLA community. All rights reserved.
-# Licensed under the MIT License, Version 1.0 (the "License");
-#
-# Adapted for OpenWAM (spec_zh.md §6.3): ``VLASystem`` composes
-# ``vlm_backbone + connector + action_head`` from config, replacing the
-# per-variant subclass branching with the explicit connector layer.
+"""VLASystemArchitecture: config-driven VLA preset composition.
 
-"""VLASystem: config-driven VLA composition over the connector layer.
-
-One architecture for the whole VLA family: ``variant`` only decides the
-DEFAULTS preset (head type / connector / state routing / diffusion-step
-count); the actual conditioning flows through the registered connector
-(``configs/model/connector/*.yaml``), so new combinations are yaml work, not
-subclass work. All entry points (``prepare_inputs`` / ``compute_loss`` /
-``predict_action``) are owned by :class:`BaseVLAArchitecture` — this class
-supplies only the preset table and the per-variant wiring hooks.
-
-Per-variant wiring (identical behavior to the legacy subclasses, verified by
-the loss-reproduction test):
-
-===============  =====================  ==========================  =========
-variant          connector              action head                 state
-===============  =====================  ==========================  =========
-oftp             last_hidden_tokens     MLP (L1)                    in instruction (π0.5)
-pi               layerwise_hidden       LayerwiseFM (FM DiT)        head state encoder
-groot            last_hidden_cross_attn DiT-B / DiT-L (FM)         head state encoder
-===============  =====================  ==========================  =========
+Composes ``vlm_backbone`` + ``connector`` + ``action_head`` via a single
+registered class. All multimodal execution stages live in
+:class:`BaseVLAArchitecture`; this subclass only supplies preset defaults
+and the variant-specific ``_``-prefixed wiring hooks.
 """
 
 from __future__ import annotations
@@ -37,10 +16,24 @@ import torch.nn as nn
 from openwam.model.action_backbone.vla_heads import build_vla_action_head
 from openwam.model.architectures.registry import register_architecture
 from openwam.model.architectures.vla.base_vla import BaseVLAArchitecture, deep_merge_defaults
+from openwam.model.architectures.vla.vlm_components import MultimodalState
 
 
 class _VariantPreset:
-    """Per-variant defaults + wiring facts (replaces subclass overrides)."""
+    """Per-variant wiring metadata (defaults + connector/head pairing).
+
+    Args:
+        defaults: Nested default config deep-merged under user YAML.
+        connector: Default connector registry name.
+        connector_kwargs_key_map: Optional mapping from connector kwarg names
+            to VLM attribute names.
+        head_type: Default ``action_model_type`` for this variant.
+        head_type_allowed: Tuple of compatible ``action_model_type`` values.
+        head_dim_overrides: Mapping ``head_kwarg -> vlm_backbone_attr`` injected
+            at build time (e.g. ``{"cross_attention_dim": "hidden_size"}``).
+        state_in_instruction: If True, serialize proprio state into the prompt
+            text and append OFT action placeholder tokens.
+    """
 
     def __init__(
         self,
@@ -55,7 +48,6 @@ class _VariantPreset:
     ):
         self.defaults = defaults
         self.connector = connector
-        # Maps head-config keys -> connector kwargs (runtime VLM-aligned).
         self.connector_kwargs_key_map = connector_kwargs_key_map or {}
         self.head_type = head_type
         self.head_type_allowed = head_type_allowed
@@ -184,21 +176,17 @@ _VARIANTS: dict = {
     note="VLA System: config-driven vlm_backbone + connector + action_head composition (§6.3).",
 )
 class VLASystemArchitecture(BaseVLAArchitecture):
-    """Config-driven VLA architecture (absorbs QwenOFT / QwenPI / QwenGR00T).
+    """Config-driven VLA architecture supporting ``oftp``, ``pi``, ``groot``, and ``alondyaw``.
 
     Two composition knobs:
-
-    - ``variant``: preset selector (oftp | pi | groot) — defaults + state
-      routing + connector/head pairing. ``resolve_architecture_config``
-      maps every framework=vla config here, so there is exactly ONE
-      registry entry for the family.
+    - ``variant``: preset selector configuring defaults, state routing, and
+      connector/head pairing (``oftp`` | ``pi`` | ``groot`` | ``alondyaw``).
     - ``connector`` (optional): registry name overriding the preset's
-      connector, with ``connector_kwargs`` for its constructor. Config wins
-      over the preset — new combinations need no subclass.
+      connector, with ``connector_kwargs`` forwarded to its constructor.
     """
 
     def __init__(self, cfg=None):
-        self._preset = None  # resolved before super().__init__ (hooks read it)
+        self._preset = None
         if cfg is not None:
             variant = self._cfg_get(cfg, "variant", "oftp")
             if variant not in _VARIANTS:
@@ -211,32 +199,22 @@ class VLASystemArchitecture(BaseVLAArchitecture):
         if cfg is None:
             return
 
-        # OFT: resolve the action-token id from the VLM processor and inject
-        # it into the connector (gather needs the placeholder id).
-        if self._preset.state_in_instruction:
+        # OFT: resolve action-token placeholder id from the VLM processor.
+        if hasattr(self.connector, "action_token_id"):
             processor = getattr(self.vlm_backbone, "processor", None)
-            if processor is None:
-                raise RuntimeError("VLASystem (oftp) requires the VLM backbone to expose a processor.")
-            action_token = "🔍"
-            self.action_token_id = int(
-                processor.tokenizer(action_token, add_special_tokens=False)["input_ids"][0]
-            )
-            if hasattr(self.connector, "action_token_id"):
-                self.connector.action_token_id = self.action_token_id
+            tok = getattr(processor, "tokenizer", None)
+            if tok is not None:
+                self.connector.action_token_id = tok.convert_tokens_to_ids("🔍")
 
+        # AlonDyaw: learnable trajectory query tokens appended right of the prompt.
         self.trajectory_embed: Optional[nn.Parameter] = None
-        if getattr(self.action_backbone, "requires_kinematic_supervision", False):
+        if self.connector is not None and getattr(self.connector, "name", None) == "last_hidden_trailing_tokens":
             self.trajectory_embed = nn.Parameter(
                 torch.empty(1, self.action_backbone.action_horizon, self.vlm_backbone.hidden_size)
             )
             nn.init.trunc_normal_(self.trajectory_embed, std=0.02, a=-0.02, b=0.02)
 
     # --- Preset / wiring hooks ---
-
-    def _build_extra_query_embeds(self, batch_size: int) -> Optional[torch.Tensor]:
-        if self.trajectory_embed is None:
-            return None
-        return self.trajectory_embed.expand(batch_size, -1, -1)
 
     def _default_connector(self) -> str:
         return self._preset.connector
@@ -251,7 +229,7 @@ class VLASystemArchitecture(BaseVLAArchitecture):
         return build_vla_action_head(head_cfg, action_model_type=model_type, **overrides)
 
     @property
-    def _STATE_IN_INSTRUCTION(self) -> bool:  # noqa: N802 — base class hook
+    def _use_state_in_instruction(self) -> bool:
         return self._preset.state_in_instruction
 
     def _build_prompt_suffix(self) -> str:
@@ -261,13 +239,18 @@ class VLASystemArchitecture(BaseVLAArchitecture):
         action_tokens = "🔍" * horizon
         return f" Please predict the next {horizon} robot actions: <action>{action_tokens}<action>."
 
-    def _num_last_layers(self) -> Optional[int]:
-        # Route through the connector's declaration (single source of truth).
+    def _append_query_embeds(self, mm_state: MultimodalState) -> MultimodalState:
+        if self.trajectory_embed is None:
+            return mm_state
+        batch_size = mm_state.input_ids.shape[0]
+        queries = self.trajectory_embed.expand(batch_size, -1, -1)
+        return self._concat_right_query_embeds(mm_state, queries)
+
+    def _required_llm_layers(self) -> Optional[int]:
         return self.connector.required_backbone_layers
 
-    def _head_conditioning(self, cond):
-        """Unpack ConnectorOutput based on the instantiated head/connector rather
-        than the preset, so YAML ``connector:`` overrides take effect cleanly."""
+    def _unpack_head_conditioning(self, cond):
+        """Unpack ``ConnectorOutput`` based on the instantiated head class so YAML overrides work."""
         from openwam.model.action_backbone.vla_heads.layerwise_fm_head import LayerwiseFlowMatchingActionHead
 
         if isinstance(self.action_backbone, LayerwiseFlowMatchingActionHead):

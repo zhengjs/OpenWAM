@@ -30,26 +30,8 @@ from test_vla_system_parity import _SeedableStubVLM  # noqa: E402
 
 
 def _add_lm_head(vlm: "_SeedableStubVLM") -> "_SeedableStubVLM":
-    """Extend the parity stub with an LM head + token-sum CE (the contract the
-    real ``Qwen3VLBackbone.compute_vlm_loss`` implements)."""
-    vlm.lm_head = torch.nn.Linear(HIDDEN, VOCAB)
-
-    def compute_vlm_loss(vlm_inputs, labels=None):
-        batch = vlm.batch_vlm_inputs(vlm_inputs)
-        ids = batch["input_ids"]
-        h = ids.float().unsqueeze(-1).expand(ids.shape[0], ids.shape[1], HIDDEN) % 7.0
-        h = h + torch.arange(HIDDEN).float() * 0.01
-        logits = vlm.lm_head(h).float()
-        shift_logits = logits[:, :-1]
-        shift_labels = (labels if labels is not None else ids)[:, 1:]
-        n_tokens = (shift_labels != -100).sum()
-        sum_ce = F.cross_entropy(
-            shift_logits.reshape(-1, VOCAB), shift_labels.reshape(-1),
-            ignore_index=-100, reduction="sum",
-        )
-        return sum_ce, n_tokens
-
-    vlm.compute_vlm_loss = compute_vlm_loss
+    """Attach an LM head to ``vlm.vlm_model`` for the unified single-pass CE path."""
+    vlm.vlm_model.lm_head = torch.nn.Linear(HIDDEN, VOCAB)
     return vlm
 
 
@@ -119,7 +101,7 @@ def test_single_backward_composition_math(cotrain_vlm):
     out["loss"].backward()  # single backward flows
     # grads reach BOTH legs: the head (action) and the VLM LM head (language)
     head_grad = any(p.grad is not None for p in arch.action_backbone.parameters())
-    vlm_grad = arch.vlm_backbone.lm_head.weight.grad is not None
+    vlm_grad = arch.vlm_backbone.vlm_model.lm_head.weight.grad is not None
     assert head_grad and vlm_grad
 
 
@@ -128,8 +110,17 @@ def test_ce_normalized_by_token_count(cotrain_vlm):
     outside torch.distributed init)."""
     arch = _build(vlm_loss_weight=1.0)
     batch = collate_training_batch(_batch())
-    _, _, vlm_inputs = arch._encode(batch, num_last_layers=arch._num_last_layers())
-    sum_ce, n_tokens = arch.vlm_backbone.compute_vlm_loss(vlm_inputs)
+    llm_out, mm_state = arch._extract_llm_outputs(batch, num_last_layers=arch._required_llm_layers())
+    logits = arch.vlm_backbone.vlm_model.lm_head(llm_out.last_hidden_state).float()
+    shift_logits = logits[:, :-1, :]
+    shift_labels = mm_state.orig_input_ids[:, 1:]
+    n_tokens = (shift_labels != -100).sum()
+    sum_ce = F.cross_entropy(
+        shift_logits.reshape(-1, VOCAB),
+        shift_labels.reshape(-1),
+        ignore_index=-100,
+        reduction="sum",
+    )
     expected = sum_ce / n_tokens
     out = arch.compute_loss(**arch.prepare_inputs(batch), lambda_action=1.0)
     torch.testing.assert_close(out["loss_vlm"], expected, rtol=1e-5, atol=1e-6)

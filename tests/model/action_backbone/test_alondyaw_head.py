@@ -12,7 +12,9 @@ from openwam.model.architectures.connectors.last_hidden_trailing_tokens import (
     LastHiddenTrailingTokensConnector,
 )
 from openwam.model.vlm_backbone.qwen3_vl.modeling import Qwen3VLConfig, Qwen3VLForConditionalGeneration
-from openwam.model.vlm_backbone.vision_packer import pack_multiview_frames
+from openwam.model.vlm_backbone.vision_encoders import MultiViewPackingMixin
+
+pack_multiview_frames = MultiViewPackingMixin.pack_multiview_frames
 from openwam.utils.kinematics import (
     body_axay_from_traj,
     body_vel_from_traj,

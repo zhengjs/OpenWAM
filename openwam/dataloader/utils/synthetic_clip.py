@@ -25,8 +25,8 @@ __all__ = ["build_synthetic_clip", "CAMERA_LAYOUT", "CAMERA_RESOLUTIONS"]
 # multiple of ``patch_size * merge_size`` (32), so the visual path never needs
 # odd padding.
 CAMERA_RESOLUTIONS: dict[str, tuple[int, int]] = {
-    "cam_front_tele": (512, 896),    # front telephoto
     "cam_front": (512, 1024),        # front
+    "cam_front_tele": (512, 896),    # front telephoto
     "cam_front_left": (384, 512),    # front-left
     "cam_front_right": (384, 512),   # front-right
     "cam_rear_left": (256, 384),     # rear-left
@@ -38,8 +38,8 @@ CAMERA_LAYOUT: tuple[str, ...] = tuple(CAMERA_RESOLUTIONS)
 # Deterministic per-cam base color so decoded frames are distinguishable per
 # camera without shipping real imagery (flat fill keeps the H.264 encode cheap).
 _CAM_BASE_COLOR: dict[str, tuple[int, int, int]] = {
-    "cam_front_tele": (214, 96, 60),
     "cam_front": (72, 200, 96),
+    "cam_front_tele": (214, 96, 60),
     "cam_front_left": (64, 96, 214),
     "cam_front_right": (214, 196, 64),
     "cam_rear_left": (196, 72, 196),

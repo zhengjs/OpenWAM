@@ -14,11 +14,7 @@ import torch.nn.functional as F
 from torch import Tensor
 from transformers import AutoProcessor
 
-from openwam.contracts.data_contract import ModelInputBatch
 from openwam.model.vlm_backbone.base import VlmBackbone
-from openwam.model.vlm_backbone.sequence_builder import SequenceBuilder
-from openwam.model.vlm_backbone.vision_packer import pack_multiview_frames
-from openwam.model.vlm_backbone.vision_types import VisionSlotMeta
 
 logger = logging.getLogger(__name__)
 
@@ -172,133 +168,6 @@ class QwenBaseVLMBackbone(VlmBackbone):
             return_tensors="pt",
         )
         return batch_inputs.to(self.device)
-
-    @property
-    def vision_pack_config(self) -> dict[str, Any]:
-        """Resolve patch/merge/norm parameters from the loaded Qwen-VL config/processor."""
-        v_cfg = getattr(getattr(self.vlm_model, "config", None), "vision_config", None)
-        ip = getattr(self.processor, "image_processor", None)
-        return {
-            "patch_size": int(getattr(v_cfg, "patch_size", getattr(ip, "patch_size", 16))),
-            "temporal_patch_size": int(
-                getattr(v_cfg, "temporal_patch_size", getattr(ip, "temporal_patch_size", 2))
-            ),
-            "merge_size": int(getattr(v_cfg, "spatial_merge_size", getattr(ip, "merge_size", 2))),
-            "image_mean": tuple(getattr(ip, "image_mean", (0.5, 0.5, 0.5))),
-            "image_std": tuple(getattr(ip, "image_std", (0.5, 0.5, 0.5))),
-        }
-
-    def prepare_vlm_inputs_from_batch(
-        self,
-        batch: ModelInputBatch,
-        prompts: Optional[list[str]] = None,
-        *,
-        use_last_frame_only: bool = False,
-        obs_image_size=None,
-    ) -> dict[str, Tensor]:
-        """Pure-tensor entry for ``ModelInputBatch`` across multi-view layouts."""
-        pack_cfg = self.vision_pack_config
-        per_sample_slots: Optional[list[list[VisionSlotMeta]]] = None
-        vlm_inputs: dict[str, Tensor] = {}
-
-        if batch.image_grid_thw is not None:
-            if batch.pixel_values is None:
-                raise ValueError("qwen_vl_patch batch requires both pixel_values and image_grid_thw")
-            vlm_inputs["pixel_values"] = batch.pixel_values
-            vlm_inputs["image_grid_thw"] = batch.image_grid_thw
-        elif batch.pixel_values_by_cam is not None or batch.pixel_values is not None:
-            pv = (
-                batch.pixel_values[:, -1:]
-                if (use_last_frame_only and batch.pixel_values is not None)
-                else batch.pixel_values
-            )
-            by_cam = (
-                {cam: t[:, -1:] for cam, t in batch.pixel_values_by_cam.items()}
-                if (use_last_frame_only and batch.pixel_values_by_cam is not None)
-                else batch.pixel_values_by_cam
-            )
-            vis_batch = pack_multiview_frames(
-                pixel_values=pv,
-                pixel_values_by_cam=by_cam,
-                obs_image_size=obs_image_size,
-                **pack_cfg,
-            )
-            vlm_inputs["pixel_values"] = vis_batch.pixel_values
-            vlm_inputs["image_grid_thw"] = vis_batch.grid_thw
-            per_sample_slots = vis_batch.per_sample_slots
-
-        if batch.input_ids is not None:
-            vlm_inputs["input_ids"] = batch.input_ids
-            vlm_inputs["attention_mask"] = (
-                batch.attention_mask
-                if batch.attention_mask is not None
-                else torch.ones_like(batch.input_ids, dtype=torch.long)
-            )
-            if batch.vlm_labels is not None:
-                vlm_inputs["vlm_labels"] = batch.vlm_labels
-            if "image_grid_thw" in vlm_inputs and "mm_token_type_ids" not in vlm_inputs:
-                img_tok_id = getattr(getattr(self.vlm_model, "config", None), "image_token_id", None)
-                if img_tok_id is not None:
-                    vlm_inputs["mm_token_type_ids"] = (vlm_inputs["input_ids"] == int(img_tok_id)).to(torch.int32)
-            return self._move_inputs_dict(vlm_inputs)
-
-        if self.processor is None:
-            raise RuntimeError(
-                f"{self.__class__.__name__}.prepare_vlm_inputs_from_batch requires a loaded AutoProcessor."
-            )
-
-        text_list = list(prompts) if prompts is not None else list(batch.prompt or [])
-        if per_sample_slots is None:
-            if "image_grid_thw" in vlm_inputs:
-                n_img = int(vlm_inputs["image_grid_thw"].shape[0])
-                b = len(text_list)
-                if b == 0 or n_img % b != 0:
-                    raise ValueError(
-                        "qwen_vl_patch with variable images per sample requires worker-side input_ids"
-                    )
-                per = n_img // b
-                m2 = int(pack_cfg["merge_size"]) ** 2
-                rows = [tuple(int(x) for x in r) for r in vlm_inputs["image_grid_thw"].tolist()]
-                per_sample_slots = [
-                    [
-                        VisionSlotMeta(
-                            sample_idx=i,
-                            cam_name=f"image_{j}",
-                            grid_t=t,
-                            grid_h=h,
-                            grid_w=w,
-                            merged_tokens=(t * h * w) // m2,
-                        )
-                        for j, (t, h, w) in enumerate(rows[i * per : (i + 1) * per])
-                    ]
-                    for i in range(b)
-                ]
-            else:
-                per_sample_slots = [[] for _ in text_list]
-
-        img_tok_id = getattr(getattr(self.vlm_model, "config", None), "image_token_id", None)
-        builder = SequenceBuilder(
-            self.processor,
-            prompt_style=self._prompt_style,
-            add_generation_prompt=self._add_generation_prompt,
-            max_length=self._max_length,
-            image_token_id=int(img_tok_id) if img_tok_id is not None else None,
-        )
-        vlm_inputs.update(builder.build(text_list, per_sample_slots))
-        if batch.vlm_labels is not None:
-            vlm_inputs["vlm_labels"] = batch.vlm_labels
-        return self._move_inputs_dict(vlm_inputs)
-
-    def _move_inputs_dict(self, batch: dict[str, Tensor]) -> dict[str, Tensor]:
-        out = {}
-        for key, value in batch.items():
-            if not isinstance(value, torch.Tensor):
-                continue
-            if key in {"pixel_values", "pixel_values_videos"}:
-                out[key] = value.to(device=self.device, dtype=self.dtype)
-            else:
-                out[key] = value.to(device=self.device)
-        return out
 
     def batch_vlm_inputs(self, vlm_inputs: dict | list[dict]) -> dict[str, Tensor]:
         """Collate one already-batched dict or a list of per-sample dicts (right-pad + concat)."""

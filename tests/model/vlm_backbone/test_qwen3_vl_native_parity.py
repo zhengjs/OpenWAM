@@ -18,7 +18,9 @@ from openwam.model.vlm_backbone.qwen3_5.modeling import (
     Qwen3_5VisionPatchMerger,
 )
 from openwam.model.vlm_backbone.qwen3_vl.modeling import Qwen3VLForConditionalGeneration
-from openwam.model.vlm_backbone.vision_packer import pack_multiview_frames
+from openwam.model.vlm_backbone.vision_encoders import MultiViewPackingMixin
+
+pack_multiview_frames = MultiViewPackingMixin.pack_multiview_frames
 
 
 def _make_tiny_config() -> HFQwen3VLConfig:

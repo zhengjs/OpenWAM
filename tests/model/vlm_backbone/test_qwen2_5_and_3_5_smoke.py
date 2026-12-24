@@ -6,7 +6,9 @@ import torch
 
 from openwam.model.vlm_backbone.qwen2_5 import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
 from openwam.model.vlm_backbone.qwen3_5 import Qwen3_5Config, Qwen3_5ForConditionalGeneration
-from openwam.model.vlm_backbone.vision_packer import pack_multiview_frames
+from openwam.model.vlm_backbone.vision_encoders import MultiViewPackingMixin
+
+pack_multiview_frames = MultiViewPackingMixin.pack_multiview_frames
 
 
 def test_qwen2_5_tiny_multiview_forward_and_backward():

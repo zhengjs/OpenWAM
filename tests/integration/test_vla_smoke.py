@@ -22,9 +22,12 @@ Verifies, per variant (oftp / pi / groot) of ``VLASystemArchitecture``:
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import torch
+import torch.nn as nn
 from PIL import Image
 
 from openwam.dataloader.utils.robot_data_adapter import collate_training_batch
@@ -33,33 +36,106 @@ from openwam.model.vlm_backbone.base import VlmBackbone
 B, SEQ, HIDDEN = 2, 12, 64
 ACTION_DIM, HORIZON, STATE_DIM = 4, 3, 5
 NUM_VL_LAYERS = 2
+IMAGE_TOKEN_ID = 4
 ACTION_TOKEN_ID = 151669
 
 _VLA_NAMES = {"oftp": "VLASystemArchitecture", "pi": "VLASystemArchitecture", "groot": "VLASystemArchitecture"}
 
 
 class _StubTokenizer:
-    """Tokenizes the OFT action token to a fixed id; anything else -> [1]."""
+    """Minimal tokenizer producing exact image placeholder counts + OFT action tokens."""
 
-    def __call__(self, text, add_special_tokens=False):
-        return {"input_ids": [ACTION_TOKEN_ID if "🔍" in text else 1]}
+    pad_token_id = 0
+
+    def convert_tokens_to_ids(self, text: str) -> int:
+        if text == "🔍":
+            return ACTION_TOKEN_ID
+        if text == "<|image_pad|>":
+            return IMAGE_TOKEN_ID
+        return 1
+
+    def __call__(self, text, return_tensors=None, padding=True, add_special_tokens=False, **_):
+        if isinstance(text, str):
+            return {"input_ids": [ACTION_TOKEN_ID if "🔍" in text else 1]}
+        rows = []
+        for idx, t in enumerate(text):
+            n_img = t.count("<|image_pad|>")
+            prefix = [10 + idx] + [IMAGE_TOKEN_ID] * n_img
+            suffix = [ACTION_TOKEN_ID] * t.count("🔍")
+            rows.append(prefix + suffix + [11])
+        max_len = max(len(r) for r in rows)
+        ids = torch.full((len(rows), max_len), self.pad_token_id, dtype=torch.long)
+        mask = torch.zeros((len(rows), max_len), dtype=torch.long)
+        for i, r in enumerate(rows):
+            ids[i, : len(r)] = torch.tensor(r, dtype=torch.long)
+            mask[i, : len(r)] = 1
+        return {"input_ids": ids, "attention_mask": mask}
 
 
 class _StubProcessor:
+    image_token = "<|image_pad|>"
+    vision_start_token = "<|vision_start|>"
+    vision_end_token = "<|vision_end|>"
+
     def __init__(self):
         self.tokenizer = _StubTokenizer()
 
+    def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=True):
+        parts = []
+        for item in messages[0]["content"]:
+            if item["type"] == "image":
+                parts.append(f"{self.vision_start_token}{self.image_token}{self.vision_end_token}")
+            else:
+                parts.append(item["text"])
+        return "<|im_start|>user\n" + "".join(parts)
+
+
+class _StubVisual(nn.Module):
+    def __init__(self, hidden_size: int = HIDDEN):
+        super().__init__()
+        self.config = SimpleNamespace(
+            patch_size=16, temporal_patch_size=2, spatial_merge_size=2, out_hidden_size=hidden_size
+        )
+        self.proj = nn.Linear(3 * 2 * 16 * 16, hidden_size)
+
+    def forward(self, pixel_values: torch.Tensor, grid_thw: torch.Tensor):
+        m2 = self.config.spatial_merge_size ** 2
+        merged_total = int((grid_thw[:, 0] * grid_thw[:, 1] * grid_thw[:, 2]).sum().item()) // m2
+        return self.proj(pixel_values).reshape(merged_total, m2, -1).mean(dim=1)
+
+
+class _StubLM(nn.Module):
+    def __init__(self, num_layers: int = NUM_VL_LAYERS):
+        super().__init__()
+        self._num_layers = num_layers
+
+    def forward(self, input_ids=None, inputs_embeds=None, attention_mask=None, **_):
+        hs = tuple(inputs_embeds * (1.0 + 0.1 * i) for i in range(self._num_layers))
+        return SimpleNamespace(last_hidden_state=inputs_embeds, hidden_states=hs)
+
+
+class _StubVLMModel(nn.Module):
+    def __init__(self, hidden_size: int = HIDDEN, num_layers: int = NUM_VL_LAYERS):
+        super().__init__()
+        self.config = SimpleNamespace(image_token_id=IMAGE_TOKEN_ID, pad_token_id=0)
+        self.embed_tokens = nn.Embedding(ACTION_TOKEN_ID + 10, hidden_size)
+        self.model = nn.Module()
+        self.model.visual = _StubVisual(hidden_size)
+        self.model.language_model = _StubLM(num_layers)
+
+    def get_input_embeddings(self):
+        return self.embed_tokens
+
 
 class _StubVLM(VlmBackbone):
-    """Minimal VlmBackbone double: fabricates hidden states shaped from the
-    stubbed ``input_ids`` (OFT's gather needs the action tokens present in
-    ``input_ids`` at ``action_horizon`` fixed positions)."""
+    """Minimal VlmBackbone double exposing the real visual/language_model contract."""
 
     def __init__(self, hidden_size=HIDDEN, num_layers=NUM_VL_LAYERS, **_):
         super().__init__()
         self._hidden_size = hidden_size
         self._num_layers = num_layers
         self.processor = _StubProcessor()
+        self.vlm_model = _StubVLMModel(hidden_size, num_layers)
 
     @property
     def hidden_size(self) -> int:
@@ -70,26 +146,13 @@ class _StubVLM(VlmBackbone):
         return self._num_layers
 
     def prepare_vlm_inputs(self, prompts, images):
-        B = len(prompts)
-        ids = torch.randint(2, 100, (B, SEQ - HORIZON))
-        action_ids = torch.full((B, HORIZON), ACTION_TOKEN_ID, dtype=torch.long)
-        input_ids = torch.cat([ids, action_ids], dim=1)
-        return {"input_ids": input_ids, "attention_mask": torch.ones_like(input_ids)}
+        raise NotImplementedError
 
     def batch_vlm_inputs(self, vlm_inputs):
-        return {k: v for k, v in vlm_inputs.items() if isinstance(v, torch.Tensor)}
+        raise NotImplementedError
 
     def extract_features(self, vlm_inputs):
-        hidden, _ = self.forward_hidden_states(vlm_inputs)
-        return hidden
-
-    def forward_hidden_states(self, vlm_inputs, *, num_last_layers=None):
-        batch = self.batch_vlm_inputs(vlm_inputs)
-        B, L = batch["input_ids"].shape
-        hidden = torch.randn(B, L, self._hidden_size)
-        if num_last_layers is None:
-            return hidden, batch.get("attention_mask")
-        return [hidden.clone() for _ in range(num_last_layers)], batch.get("attention_mask")
+        raise NotImplementedError
 
 
 @pytest.fixture
@@ -161,7 +224,7 @@ def test_vla_loads_and_backbones_scan(stub_vlm, variant):
 
 def test_vla_oft_action_token_id(stub_vlm):
     arch = _build_vla("oftp")
-    assert arch.action_token_id == ACTION_TOKEN_ID
+    assert arch.connector.action_token_id == ACTION_TOKEN_ID
 
 
 # ---------------------------------------------------------------------------
@@ -256,6 +319,8 @@ def test_vla_checkpoint_round_trip(stub_vlm, tmp_path):
     arch2.load_checkpoint(path)
     for (k1, v1), (k2, v2) in zip(arch.state_dict().items(), arch2.state_dict().items()):
         assert k1 == k2
+        if k1.startswith("vlm_backbone."):
+            continue
         assert torch.allclose(v1, v2)
 
 

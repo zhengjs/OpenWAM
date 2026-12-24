@@ -10,17 +10,22 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 
 from openwam.contracts.data_contract import ModelInputBatch
 from openwam.contracts.model_contract import ConnectorOutput, SystemOutput
+from openwam.model.architectures.vla.vlm_components import expand_vision_placeholders
 from openwam.model.vlm_backbone.base import VlmBackbone
-from openwam.model.vlm_backbone.sequence_builder import SequenceBuilder
-from openwam.model.vlm_backbone.vision_packer import pack_multiview_frames
+from openwam.model.vlm_backbone.vision_encoders import MultiViewPackingMixin
 from openwam.model.vlm_backbone.vision_types import VisionSlotMeta
+
+pack_multiview_frames = MultiViewPackingMixin.pack_multiview_frames
 
 
 # ---------------------------------------------------------------------------
@@ -65,15 +70,14 @@ def test_pack_qwen_vision_tensors_matches_hf_patchify():
 
 
 def test_expand_qwen_image_placeholders():
-    builder = SequenceBuilder(processor=None)
     slots = [
         VisionSlotMeta(sample_idx=0, cam_name="cam_front", grid_t=1, grid_h=4, grid_w=6, merged_tokens=24 // 4),
         VisionSlotMeta(sample_idx=0, cam_name="cam_left", grid_t=1, grid_h=2, grid_w=4, merged_tokens=8 // 4),
     ]
-    out = builder.render_texts(
-        ["<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|><|vision_start|><|image_pad|><|vision_end|>go"],
-        [slots],
-    )[0]
+    out = expand_vision_placeholders(
+        "<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|><|vision_start|><|image_pad|><|vision_end|>go",
+        slots,
+    )
     assert out.count("<|image_pad|>") == (24 // 4) + (8 // 4)
     assert out.endswith("go")
 
@@ -83,19 +87,93 @@ def test_expand_qwen_image_placeholders():
 # ---------------------------------------------------------------------------
 
 
+class _SinglePassStubTokenizer:
+    pad_token_id = 0
+
+    def convert_tokens_to_ids(self, text: str) -> int:
+        return 4 if text == "<|image_pad|>" else 1
+
+    def __call__(self, text, return_tensors=None, padding=True, **_):
+        rows = []
+        for idx, t in enumerate(text):
+            n_img = t.count("<|image_pad|>")
+            rows.append([1 + idx] + [4] * n_img + [2, 3])
+        max_len = max(len(r) for r in rows)
+        ids = torch.zeros((len(rows), max_len), dtype=torch.long)
+        mask = torch.zeros((len(rows), max_len), dtype=torch.long)
+        for i, r in enumerate(rows):
+            ids[i, : len(r)] = torch.tensor(r, dtype=torch.long)
+            mask[i, : len(r)] = 1
+        return {"input_ids": ids, "attention_mask": mask}
+
+
+class _SinglePassStubProcessor:
+    image_token = "<|image_pad|>"
+    vision_start_token = "<|vision_start|>"
+    vision_end_token = "<|vision_end|>"
+
+    def __init__(self):
+        self.tokenizer = _SinglePassStubTokenizer()
+
+    def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=True):
+        parts = [
+            f"{self.vision_start_token}{self.image_token}{self.vision_end_token}"
+            if item["type"] == "image"
+            else item["text"]
+            for item in messages[0]["content"]
+        ]
+        return "<|im_start|>user\n" + "".join(parts)
+
+
+class _SinglePassStubVisual(nn.Module):
+    def __init__(self, hidden_size: int = 64):
+        super().__init__()
+        self.config = SimpleNamespace(
+            patch_size=16, temporal_patch_size=2, spatial_merge_size=2, out_hidden_size=hidden_size
+        )
+        self.proj = nn.Linear(3 * 2 * 16 * 16, hidden_size)
+
+    def forward(self, pixel_values: torch.Tensor, grid_thw: torch.Tensor):
+        m2 = self.config.spatial_merge_size ** 2
+        merged_total = int((grid_thw[:, 0] * grid_thw[:, 1] * grid_thw[:, 2]).sum().item()) // m2
+        return self.proj(pixel_values.float()).reshape(merged_total, m2, -1).mean(dim=1)
+
+
+class _SinglePassStubLM(nn.Module):
+    def __init__(self, num_layers: int = 2):
+        super().__init__()
+        self._num_layers = num_layers
+        self.calls = 0
+
+    def forward(self, input_ids=None, inputs_embeds=None, attention_mask=None, **_):
+        self.calls += 1
+        hs = tuple(inputs_embeds * (1.0 + 0.1 * i) for i in range(self._num_layers))
+        return SimpleNamespace(last_hidden_state=inputs_embeds, hidden_states=hs)
+
+
+class _SinglePassStubModel(nn.Module):
+    def __init__(self, hidden_size: int = 64, num_layers: int = 2, vocab_size: int = 128):
+        super().__init__()
+        self.config = SimpleNamespace(image_token_id=4, pad_token_id=0)
+        self.embed = nn.Embedding(vocab_size, hidden_size)
+        self.lm_head = nn.Linear(hidden_size, vocab_size)
+        self.model = nn.Module()
+        self.model.visual = _SinglePassStubVisual(hidden_size)
+        self.model.language_model = _SinglePassStubLM(num_layers)
+
+    def get_input_embeddings(self):
+        return self.embed
+
+
 class _SinglePassStubVLM(VlmBackbone):
-    """Stub VLM implementing both ``prepare_vlm_inputs_from_batch`` and
-    single-pass ``forward_hidden_states_and_loss``."""
+    """Stub VLM exposing the unified visual / language_model / lm_head contract."""
 
     def __init__(self, hidden_size=64, num_layers=2, vocab_size=128):
         super().__init__()
         self._hidden_size = hidden_size
         self._num_layers = num_layers
-        self.proj = torch.nn.Linear(3 * 2 * 16 * 16, hidden_size)
-        self.embed = torch.nn.Embedding(vocab_size, hidden_size)
-        self.lm_head = torch.nn.Linear(hidden_size, vocab_size)
-        self.single_pass_calls = 0
-        self.double_pass_calls = 0
+        self.processor = _SinglePassStubProcessor()
+        self.vlm_model = _SinglePassStubModel(hidden_size, num_layers, vocab_size)
 
     @property
     def hidden_size(self):
@@ -105,64 +183,14 @@ class _SinglePassStubVLM(VlmBackbone):
     def num_vl_layers(self):
         return self._num_layers
 
-    def prepare_vlm_inputs_from_batch(self, batch: ModelInputBatch, prompts=None, **_):
-        if batch.image_grid_thw is not None:
-            pv = batch.pixel_values
-            grid = batch.image_grid_thw
-        else:
-            vis = pack_multiview_frames(
-                pixel_values=batch.pixel_values,
-                pixel_values_by_cam=batch.pixel_values_by_cam,
-            )
-            pv, grid = vis.pixel_values, vis.grid_thw
-        if batch.input_ids is not None:
-            ids = batch.input_ids
-            mask = batch.attention_mask if batch.attention_mask is not None else torch.ones_like(ids)
-        else:
-            b = len(prompts or [])
-            ids = torch.arange(1, 1 + b * 6, dtype=torch.long).reshape(b, 6)
-            mask = torch.ones_like(ids)
-        out = {"pixel_values": pv, "image_grid_thw": grid, "input_ids": ids, "attention_mask": mask}
-        if batch.vlm_labels is not None:
-            out["vlm_labels"] = batch.vlm_labels
-        return out
-
     def prepare_vlm_inputs(self, prompts, images):
-        raise AssertionError("PIL path must not be called when prepare_vlm_inputs_from_batch exists")
+        raise NotImplementedError
 
     def batch_vlm_inputs(self, vlm_inputs):
-        return {k: v for k, v in vlm_inputs.items() if isinstance(v, torch.Tensor)}
+        raise NotImplementedError
 
     def extract_features(self, vlm_inputs):
-        return self.forward_hidden_states(vlm_inputs)[0]
-
-    def forward_hidden_states(self, vlm_inputs, *, num_last_layers=None):
-        ids = vlm_inputs["input_ids"]
-        vis_bias = self.proj(vlm_inputs["pixel_values"].float()).mean(dim=0, keepdim=True).unsqueeze(0)
-        h = self.embed(ids) + vis_bias
-        hidden = [h * (1.0 + 0.1 * i) for i in range(num_last_layers)] if num_last_layers else h
-        return hidden, vlm_inputs["attention_mask"]
-
-    def forward_hidden_states_and_loss(self, vlm_inputs, *, num_last_layers=None, labels=None):
-        self.single_pass_calls += 1
-        hidden, mask = self.forward_hidden_states(vlm_inputs, num_last_layers=num_last_layers)
-        last = hidden[-1] if isinstance(hidden, list) else hidden
-        logits = self.lm_head(last).float()
-        eff_labels = labels if labels is not None else vlm_inputs["input_ids"]
-        shift_logits = logits[:, :-1]
-        shift_labels = eff_labels[:, 1:]
-        n_tokens = (shift_labels != -100).sum()
-        sum_ce = F.cross_entropy(
-            shift_logits.reshape(-1, shift_logits.shape[-1]),
-            shift_labels.reshape(-1),
-            ignore_index=-100,
-            reduction="sum",
-        )
-        return hidden, mask, sum_ce, n_tokens
-
-    def compute_vlm_loss(self, vlm_inputs, labels=None):
-        self.double_pass_calls += 1
-        raise AssertionError("Should use single-pass forward_hidden_states_and_loss instead")
+        raise NotImplementedError
 
 
 @pytest.mark.parametrize("layout", ["standard_tensor", "qwen_vl_patch"])
@@ -201,9 +229,11 @@ def test_vla_system_architecture_native_driving_layouts_and_4method_contract(mon
         )
     else:
         batch = ModelInputBatch(
-            pixel_values=torch.randn(10, 3 * 2 * 16 * 16),
-            image_grid_thw=torch.tensor([[1, 2, 3], [1, 2, 2]]),
-            input_ids=torch.randint(0, 100, (b, 8)),
+            pixel_values=torch.randn(12, 3 * 2 * 16 * 16),
+            image_grid_thw=torch.tensor([[1, 2, 4], [1, 2, 2]]),
+            input_ids=torch.tensor(
+                [[1, 4, 4, 5, 6, 7, 8, 9], [1, 4, 5, 6, 7, 8, 9, 10]], dtype=torch.long
+            ),
             attention_mask=torch.ones(b, 8, dtype=torch.long),
             vlm_labels=torch.tensor([[-100, -100, -100, 5, 6, 7, 8, 9], [-100, 1, 2, 3, 4, 5, 6, 7]]),
             ego_state_tensor=torch.randn(b, 1, 5),
@@ -214,10 +244,11 @@ def test_vla_system_architecture_native_driving_layouts_and_4method_contract(mon
     out = arch.forward(batch)
     assert isinstance(out, SystemOutput)
     assert out.total_loss is not None and out.action_loss is not None and out.vlm_loss is not None
-    assert stub.single_pass_calls == 1 and stub.double_pass_calls == 0
+    assert stub.vlm_model.model.language_model.calls == 1
 
     out.total_loss.backward()
-    assert stub.lm_head.weight.grad is not None and stub.proj.weight.grad is not None
+    assert stub.vlm_model.lm_head.weight.grad is not None
+    assert stub.vlm_model.model.visual.proj.weight.grad is not None
 
     cond = arch.encode_scene_tokens(batch)
     assert isinstance(cond, ConnectorOutput)
@@ -250,7 +281,7 @@ def test_vla_connector_override_dispatches_on_instantiated_head(monkeypatch):
     arch._device = torch.device("cpu")
     arch._dtype = torch.float32
     cond = ConnectorOutput(condition_tokens=[torch.zeros(2, 5, 64)], condition_mask=torch.ones(2, 5, dtype=torch.bool))
-    assert isinstance(arch._head_conditioning(cond), torch.Tensor)
+    assert isinstance(arch._unpack_head_conditioning(cond), torch.Tensor)
 
 
 def test_trainable_vlm_checkpoint_saves_vlm_dir(tmp_path, monkeypatch):
@@ -279,7 +310,7 @@ def test_trainable_vlm_checkpoint_saves_vlm_dir(tmp_path, monkeypatch):
     arch.save_checkpoint(str(ckpt))
     assert ckpt.is_file()
     assert saved["output_dir"] == str(tmp_path)
-    assert "lm_head.weight" in saved["keys"]
+    assert "vlm_model.lm_head.weight" in saved["keys"]
 
 
 # ---------------------------------------------------------------------------

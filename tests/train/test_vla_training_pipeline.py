@@ -91,98 +91,98 @@ CONFIGS_DIR = PROJECT_ROOT / "configs"
 #     assert len(rows) == 2
 
 
-# class _StubQwenTokenizer:
-#     """Test-only minimal tokenizer (keeps synthetic stubs out of production code)."""
+class _StubQwenTokenizer:
+    """Test-only minimal tokenizer (keeps synthetic stubs out of production code)."""
 
-#     _SPECIAL = {
-#         "<|vision_start|>": 2,
-#         "<|vision_end|>": 3,
-#         "<|image_pad|>": 4,
-#         "<|video_pad|>": 5,
-#         "🔍": 6,
-#     }
+    _SPECIAL = {
+        "<|vision_start|>": 2,
+        "<|vision_end|>": 3,
+        "<|image_pad|>": 4,
+        "<|video_pad|>": 5,
+        "🔍": 6,
+    }
 
-#     def __init__(self, vocab_size: int = 256, padding_side: str = "left"):
-#         self.vocab_size = int(vocab_size)
-#         self.pad_token_id = 0
-#         self.eos_token_id = 1
-#         self.padding_side = padding_side
+    def __init__(self, vocab_size: int = 256, padding_side: str = "left"):
+        self.vocab_size = int(vocab_size)
+        self.pad_token_id = 0
+        self.eos_token_id = 1
+        self.padding_side = padding_side
 
-#     def convert_tokens_to_ids(self, token: str) -> int:
-#         if token in self._SPECIAL:
-#             return self._SPECIAL[token]
-#         return 10 + (abs(hash(token)) % max(self.vocab_size - 10, 1))
+    def convert_tokens_to_ids(self, token: str) -> int:
+        if token in self._SPECIAL:
+            return self._SPECIAL[token]
+        return 10 + (abs(hash(token)) % max(self.vocab_size - 10, 1))
 
-#     def _encode_one(self, text: str) -> list[int]:
-#         buf = text
-#         for tok in self._SPECIAL:
-#             buf = buf.replace(tok, f" {tok} ")
-#         return [self.convert_tokens_to_ids(p) for p in buf.split()] or [self.eos_token_id]
+    def _encode_one(self, text: str) -> list[int]:
+        buf = text
+        for tok in self._SPECIAL:
+            buf = buf.replace(tok, f" {tok} ")
+        return [self.convert_tokens_to_ids(p) for p in buf.split()] or [self.eos_token_id]
 
-#     def __call__(self, text, *, add_special_tokens=True, return_tensors=None, padding=False, truncation=False, max_length=None):
-#         _ = add_special_tokens
-#         is_batched = isinstance(text, (list, tuple))
-#         seqs = [self._encode_one(t) for t in (text if is_batched else [text])]
-#         if truncation and max_length is not None:
-#             seqs = [s[: int(max_length)] for s in seqs]
-#         if padding:
-#             max_len = max(len(s) for s in seqs)
-#             ids, masks = [], []
-#             for s in seqs:
-#                 pad_n = max_len - len(s)
-#                 if self.padding_side == "left":
-#                     ids.append([self.pad_token_id] * pad_n + s)
-#                     masks.append([0] * pad_n + [1] * len(s))
-#                 else:
-#                     ids.append(s + [self.pad_token_id] * pad_n)
-#                     masks.append([1] * len(s) + [0] * pad_n)
-#         else:
-#             ids, masks = seqs, [[1] * len(s) for s in seqs]
-#         if return_tensors == "pt":
-#             return {"input_ids": torch.tensor(ids, dtype=torch.long), "attention_mask": torch.tensor(masks, dtype=torch.long)}
-#         return {"input_ids": ids if is_batched else ids[0], "attention_mask": masks if is_batched else masks[0]}
+    def __call__(self, text, *, add_special_tokens=True, return_tensors=None, padding=False, truncation=False, max_length=None):
+        _ = add_special_tokens
+        is_batched = isinstance(text, (list, tuple))
+        seqs = [self._encode_one(t) for t in (text if is_batched else [text])]
+        if truncation and max_length is not None:
+            seqs = [s[: int(max_length)] for s in seqs]
+        if padding:
+            max_len = max(len(s) for s in seqs)
+            ids, masks = [], []
+            for s in seqs:
+                pad_n = max_len - len(s)
+                if self.padding_side == "left":
+                    ids.append([self.pad_token_id] * pad_n + s)
+                    masks.append([0] * pad_n + [1] * len(s))
+                else:
+                    ids.append(s + [self.pad_token_id] * pad_n)
+                    masks.append([1] * len(s) + [0] * pad_n)
+        else:
+            ids, masks = seqs, [[1] * len(s) for s in seqs]
+        if return_tensors == "pt":
+            return {"input_ids": torch.tensor(ids, dtype=torch.long), "attention_mask": torch.tensor(masks, dtype=torch.long)}
+        return {"input_ids": ids if is_batched else ids[0], "attention_mask": masks if is_batched else masks[0]}
 
-#     def save_pretrained(self, save_directory: str) -> None:
-#         Path(save_directory).mkdir(parents=True, exist_ok=True)
-
-
-# class _StubImageProcessor:
-#     patch_size = 16
-#     temporal_patch_size = 2
-#     merge_size = 2
-#     image_mean = (0.5, 0.5, 0.5)
-#     image_std = (0.5, 0.5, 0.5)
+    def save_pretrained(self, save_directory: str) -> None:
+        Path(save_directory).mkdir(parents=True, exist_ok=True)
 
 
-# class _StubQwenProcessor:
-#     image_token = "<|image_pad|>"
-#     video_token = "<|video_pad|>"
-#     vision_start_token = "<|vision_start|>"
-#     vision_end_token = "<|vision_end|>"
+class _StubImageProcessor:
+    patch_size = 16
+    temporal_patch_size = 2
+    merge_size = 2
+    image_mean = (0.5, 0.5, 0.5)
+    image_std = (0.5, 0.5, 0.5)
 
-#     def __init__(self, vocab_size: int = 256, padding_side: str = "left"):
-#         self.tokenizer = _StubQwenTokenizer(vocab_size=vocab_size, padding_side=padding_side)
-#         self.image_processor = _StubImageProcessor()
 
-#     def apply_chat_template(self, messages, *, tokenize: bool = False, add_generation_prompt: bool = True, **_):
-#         is_batched = bool(messages and isinstance(messages[0], list))
-#         batch = messages if is_batched else [messages]
-#         rendered = []
-#         for conv in batch:
-#             parts = []
-#             for msg in conv:
-#                 for item in msg.get("content", []):
-#                     if item.get("type") == "image":
-#                         parts.append(f"{self.vision_start_token}{self.image_token}{self.vision_end_token}")
-#                     elif item.get("type") == "text":
-#                         parts.append(str(item.get("text", "")))
-#             if add_generation_prompt:
-#                 parts.append("<|assistant|>")
-#             rendered.append(" ".join(p for p in parts if p))
-#         return (rendered if is_batched else rendered[0]) if not tokenize else self.tokenizer(rendered, return_tensors="pt", padding=True)
+class _StubQwenProcessor:
+    image_token = "<|image_pad|>"
+    video_token = "<|video_pad|>"
+    vision_start_token = "<|vision_start|>"
+    vision_end_token = "<|vision_end|>"
 
-#     def save_pretrained(self, save_directory: str) -> None:
-#         Path(save_directory).mkdir(parents=True, exist_ok=True)
+    def __init__(self, vocab_size: int = 256, padding_side: str = "left"):
+        self.tokenizer = _StubQwenTokenizer(vocab_size=vocab_size, padding_side=padding_side)
+        self.image_processor = _StubImageProcessor()
+
+    def apply_chat_template(self, messages, *, tokenize: bool = False, add_generation_prompt: bool = True, **_):
+        is_batched = bool(messages and isinstance(messages[0], list))
+        batch = messages if is_batched else [messages]
+        rendered = []
+        for conv in batch:
+            parts = []
+            for msg in conv:
+                for item in msg.get("content", []):
+                    if item.get("type") == "image":
+                        parts.append(f"{self.vision_start_token}{self.image_token}{self.vision_end_token}")
+                    elif item.get("type") == "text":
+                        parts.append(str(item.get("text", "")))
+            if add_generation_prompt:
+                parts.append("<|assistant|>")
+            rendered.append(" ".join(p for p in parts if p))
+        return (rendered if is_batched else rendered[0]) if not tokenize else self.tokenizer(rendered, return_tensors="pt", padding=True)
+
+    def save_pretrained(self, save_directory: str) -> None:
+        Path(save_directory).mkdir(parents=True, exist_ok=True)
 
 
 @pytest.fixture()
