@@ -47,6 +47,24 @@ def order_camera_keys(keys: Iterable[str], camera_order: Optional[Sequence[str]]
     return sorted(key_list, key=lambda cam: (0, rank[cam]) if cam in rank else (1, cam))
 
 
+def build_camera_boundary_tokens(cam_names: Sequence[str]) -> tuple[str, ...]:
+    """Build ``<cam_{stem}_start>`` / ``<cam_{stem}_end>`` boundary tokens for ``cam_names``."""
+    tokens: List[str] = []
+    for cam in cam_names:
+        stem = cam[4:] if cam.startswith("cam_") else cam
+        tokens.extend((f"<cam_{stem}_start>", f"<cam_{stem}_end>"))
+    return tuple(tokens)
+
+
+#: Unified special tokens registered into the VLM tokenizer & embedding table at init.
+#: Add or remove architecture-level boundary/control tokens here.
+VLM_SPECIAL_TOKENS: tuple[str, ...] = (
+    "<|traj_start|>",
+    "<|traj_end|>",
+    # *build_camera_boundary_tokens(CAM_ORDER),
+)
+
+
 class DatasetKey:
     """Every dict key that crosses a preprocessor-chain boundary."""
 

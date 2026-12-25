@@ -6,7 +6,7 @@ import logging
 import os
 import shutil
 from abc import abstractmethod
-from typing import Any, Optional, Union
+from typing import Any, Optional, Sequence, Union
 
 import torch
 import torch.nn as nn
@@ -14,6 +14,10 @@ import torch.nn.functional as F
 from torch import Tensor
 from transformers import AutoProcessor
 
+from openwam.model.utils.special_tokens import (
+    SpecialTokenSpec,
+    register_special_tokens as _register_special_tokens_impl,
+)
 from openwam.model.vlm_backbone.base import VlmBackbone
 
 logger = logging.getLogger(__name__)
@@ -69,6 +73,35 @@ class QwenBaseVLMBackbone(VlmBackbone):
                 raise
         if self.processor is not None and padding_side:
             self.processor.tokenizer.padding_side = padding_side
+
+        self._vocab_extended = False
+        self.special_token_spec: Optional[SpecialTokenSpec] = None
+
+    def register_special_tokens(
+        self,
+        tokens: Sequence[str],
+        *,
+        as_special: bool = True,
+        pad_to_multiple: Optional[int] = 64,
+        init_strategy: str = "mean",
+    ) -> Optional[SpecialTokenSpec]:
+        """Register special tokens on ``self.processor.tokenizer`` and resize ``self.vlm_model``."""
+        if self.processor is None:
+            raise RuntimeError(
+                f"{self.__class__.__name__}.register_special_tokens requires a loaded AutoProcessor."
+            )
+        spec = _register_special_tokens_impl(
+            self.processor.tokenizer,
+            self.vlm_model,
+            tokens=tokens,
+            as_special=as_special,
+            pad_to_multiple=pad_to_multiple,
+            init_strategy=init_strategy,
+        )
+        self.special_token_spec = spec
+        if spec.newly_added:
+            self._vocab_extended = True
+        return spec
 
     @abstractmethod
     def _build_vlm_model(
@@ -334,6 +367,9 @@ class QwenBaseVLMBackbone(VlmBackbone):
 
     def save_deploy_assets(self, output_dir: str, cfg) -> None:
         """Copy the VLM checkpoint directory into ``<output_dir>/vlm_backbone``."""
+        if getattr(self, "_vocab_extended", False):
+            self.save_trainable_weights(output_dir)
+            return
         if not self._checkpoint_path:
             return
         dest = os.path.join(output_dir, "vlm_backbone")

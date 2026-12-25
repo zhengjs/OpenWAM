@@ -425,6 +425,13 @@ class BaseVLAArchitecture(BaseArchitecture):
         vlm_name = self._cfg_get(vlm_cfg, "name")
         vlm_kwargs = {k: v for k, v in vlm_cfg.items() if k != "name"}
         self.vlm_backbone = build_vlm_backbone(vlm_name, **vlm_kwargs)
+        if getattr(self.vlm_backbone, "register_special_tokens", None) is not None:
+            from openwam.model.utils.special_tokens import VOCAB_SIZE_MULTIPLE
+            from openwam.utils.constant import VLM_SPECIAL_TOKENS
+            self.vlm_backbone.register_special_tokens(
+                VLM_SPECIAL_TOKENS,
+                pad_to_multiple=VOCAB_SIZE_MULTIPLE,
+            )
         self._vlm_view = QwenMultimodalView(self.vlm_backbone)
         self.connector = self._init_connector(cfg)
 

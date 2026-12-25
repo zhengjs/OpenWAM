@@ -107,15 +107,33 @@ class _StubQwenTokenizer:
         self.pad_token_id = 0
         self.eos_token_id = 1
         self.padding_side = padding_side
+        self._added_vocab: dict[str, int] = dict(self._SPECIAL)
+
+    def __len__(self) -> int:
+        return self.vocab_size
+
+    def get_vocab(self) -> dict[str, int]:
+        return dict(self._added_vocab)
+
+    def add_tokens(self, new_tokens, special_tokens: bool = False) -> int:
+        _ = special_tokens
+        added = 0
+        for tok in new_tokens:
+            key = str(tok)
+            if key not in self._added_vocab:
+                self._added_vocab[key] = self.vocab_size
+                self.vocab_size += 1
+                added += 1
+        return added
 
     def convert_tokens_to_ids(self, token: str) -> int:
-        if token in self._SPECIAL:
-            return self._SPECIAL[token]
+        if token in self._added_vocab:
+            return self._added_vocab[token]
         return 10 + (abs(hash(token)) % max(self.vocab_size - 10, 1))
 
     def _encode_one(self, text: str) -> list[int]:
         buf = text
-        for tok in self._SPECIAL:
+        for tok in self._added_vocab:
             buf = buf.replace(tok, f" {tok} ")
         return [self.convert_tokens_to_ids(p) for p in buf.split()] or [self.eos_token_id]
 
