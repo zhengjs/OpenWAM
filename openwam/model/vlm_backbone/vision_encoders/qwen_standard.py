@@ -7,9 +7,11 @@ from typing import List, Optional, Sequence, Tuple
 import torch
 from torch import Tensor
 
+from openwam.contracts.data_contract import ModelInputBatch
 from openwam.model.vlm_backbone.vision_encoders.base import BaseVisionEncoder
 from openwam.model.vlm_backbone.vision_encoders.multiview_mixin import MultiViewPackingMixin
 from openwam.model.vlm_backbone.vision_encoders.registry import register_vision_encoder
+from openwam.model.vlm_backbone.vision_types import VisionOutput, VisionSlotMeta
 
 __all__ = ["QwenStandardVisionEncoder"]
 
@@ -86,8 +88,46 @@ class QwenStandardVisionEncoder(MultiViewPackingMixin, BaseVisionEncoder):
         except StopIteration:
             return torch.float32
 
-    def forward(self, pixel_values: Tensor, grid_thw: Tensor) -> Tuple[Tensor, Optional[List[Tensor]]]:
-        """Pure-tensor forward: ``(pixel_values, grid_thw) -> (merged_tokens, deepstack_embeds)``."""
+    def forward(
+        self,
+        batch: ModelInputBatch,
+        *,
+        obs_image_size: Optional[Sequence[int]] = None,
+        use_last_frame_only: bool = False,
+        camera_order: Optional[Sequence[str]] = None,
+    ) -> Tuple[Optional[VisionOutput], Optional[Tensor], List[List[VisionSlotMeta]]]:
+        """Pack multi-view inputs via ``encode_from_batch`` and encode via ``self.vision_model``."""
+        pixels, grid_thw, slots, per_sample_slots = self.encode_from_batch(
+            batch,
+            pack_mode="qwen",
+            obs_image_size=obs_image_size,
+            use_last_frame_only=use_last_frame_only,
+            camera_order=camera_order,
+        )
+        if pixels is None or grid_thw is None:
+            return None, None, per_sample_slots
+
+        pixels = pixels.to(device=self.device, dtype=self.dtype)
+        grid_thw = grid_thw.to(device=self.device)
+        merged_tokens, deepstack_embeds = self.forward_trt(pixels, grid_thw)
+
+        counts = [int(s.merged_tokens) for s in slots]
+        expected_total = sum(counts)
+        if merged_tokens.shape[0] != expected_total:
+            raise ValueError(
+                f"Vision encoder emitted {merged_tokens.shape[0]} merged tokens, "
+                f"expected {expected_total} from slot metadata"
+            )
+        vision_out = VisionOutput(
+            merged_tokens=merged_tokens,
+            slot_token_counts=counts,
+            out_slots=list(slots),
+            deepstack_embeds=deepstack_embeds,
+        )
+        return vision_out, grid_thw, per_sample_slots
+
+    def forward_trt(self, pixel_values: Tensor, grid_thw: Tensor) -> Tuple[Tensor, Optional[List[Tensor]]]:
+        """Pure-tensor entry for ONNX / TensorRT export: ``(pixel_values, grid_thw) -> (merged_tokens, deepstack_embeds)``."""
         pixels = pixel_values.to(dtype=self.dtype)
         result = self.vision_model(pixels, grid_thw=grid_thw)
 
@@ -107,3 +147,17 @@ class QwenStandardVisionEncoder(MultiViewPackingMixin, BaseVisionEncoder):
             merged = result
 
         return merged, deepstack
+
+    def to_trt_module(self) -> torch.nn.Module:
+        """Return an on-demand ``nn.Module`` wrapper for ``torch.onnx.export`` / TensorRT."""
+        encoder = self
+
+        class _TrtVisionWrapper(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.vision_model = encoder.vision_model
+
+            def forward(self, pixel_values: Tensor, grid_thw: Tensor) -> Tuple[Tensor, Optional[List[Tensor]]]:
+                return encoder.forward_trt(pixel_values, grid_thw)
+
+        return _TrtVisionWrapper()

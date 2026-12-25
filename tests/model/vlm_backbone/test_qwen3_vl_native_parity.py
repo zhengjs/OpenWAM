@@ -18,9 +18,7 @@ from openwam.model.vlm_backbone.qwen3_5.modeling import (
     Qwen3_5VisionPatchMerger,
 )
 from openwam.model.vlm_backbone.qwen3_vl.modeling import Qwen3VLForConditionalGeneration
-from openwam.model.vlm_backbone.vision_encoders import MultiViewPackingMixin
-
-pack_multiview_frames = MultiViewPackingMixin.pack_multiview_frames
+from openwam.model.vlm_backbone.vision_encoders import QwenStandardVisionEncoder
 
 
 def _make_tiny_config() -> HFQwen3VLConfig:
@@ -109,14 +107,11 @@ def test_qwen3_vl_native_strict_load_and_forward_backward_parity():
 
     # Two heterogeneous cameras with T=4 -> grid_t=2.
     # cam_front: [2, 2, 4] -> 4 tokens; cam_rear: [2, 4, 4] -> 8 tokens; total = 12.
-    vis = pack_multiview_frames(
+    vis = QwenStandardVisionEncoder(hf_model.model.visual).pack_multiview_frames(
         pixel_values_by_cam={
             "cam_front": torch.rand(1, 4, 3, 32, 64),
             "cam_rear": torch.rand(1, 4, 3, 64, 64),
         },
-        patch_size=16,
-        temporal_patch_size=2,
-        merge_size=2,
     )
     input_ids = torch.tensor(
         [[10, 2, 4, 4, 4, 4, 3, 11, 2, 4, 4, 4, 4, 4, 4, 4, 4, 3, 12]],
@@ -168,11 +163,8 @@ def test_qwen3_vl_native_left_padding_has_no_nan_grads():
     model = Qwen3VLForConditionalGeneration(cfg).to(dtype=torch.float32)
 
     # Left-padded batch of 2 sequences: sample 0 has 3 leading pad tokens.
-    vis = pack_multiview_frames(
+    vis = QwenStandardVisionEncoder(model.model.visual).pack_multiview_frames(
         pixel_values_by_cam={"cam_front": torch.rand(2, 4, 3, 32, 32)},
-        patch_size=16,
-        temporal_patch_size=2,
-        merge_size=2,
     )
     input_ids = torch.tensor(
         [

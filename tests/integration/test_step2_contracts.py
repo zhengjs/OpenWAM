@@ -20,12 +20,18 @@ import torch.nn.functional as F
 
 from openwam.contracts.data_contract import ModelInputBatch
 from openwam.contracts.model_contract import ConnectorOutput, SystemOutput
-from openwam.model.architectures.vla.vlm_components import expand_vision_placeholders
+from openwam.model.architectures.vla.vlm_components import QwenMultimodalView
 from openwam.model.vlm_backbone.base import VlmBackbone
 from openwam.model.vlm_backbone.vision_encoders import MultiViewPackingMixin
 from openwam.model.vlm_backbone.vision_types import VisionSlotMeta
 
-pack_multiview_frames = MultiViewPackingMixin.pack_multiview_frames
+
+class _DummyPacker(MultiViewPackingMixin):
+    patch_size = 16
+    temporal_patch_size = 2
+    spatial_merge_size = 2
+    image_mean = (0.5, 0.5, 0.5)
+    image_std = (0.5, 0.5, 0.5)
 
 
 # ---------------------------------------------------------------------------
@@ -43,13 +49,8 @@ def test_pack_qwen_vision_tensors_matches_hf_patchify():
     side = torch.randint(0, 256, (b, t, 3, 32, 64), dtype=torch.uint8)
     mean, std = (0.5, 0.5, 0.5), (0.5, 0.5, 0.5)
 
-    vis = pack_multiview_frames(
+    vis = _DummyPacker().pack_multiview_frames(
         pixel_values_by_cam={"cam_front": front[:, -1:], "cam_left": side[:, -1:]},
-        patch_size=16,
-        temporal_patch_size=2,
-        merge_size=2,
-        image_mean=mean,
-        image_std=std,
     )
     packed, grid_thw, per_sample = vis.pixel_values, vis.grid_thw, vis.per_sample_slots
 
@@ -70,11 +71,12 @@ def test_pack_qwen_vision_tensors_matches_hf_patchify():
 
 
 def test_expand_qwen_image_placeholders():
+    view = QwenMultimodalView(SimpleNamespace(processor=None))
     slots = [
         VisionSlotMeta(sample_idx=0, cam_name="cam_front", grid_t=1, grid_h=4, grid_w=6, merged_tokens=24 // 4),
         VisionSlotMeta(sample_idx=0, cam_name="cam_left", grid_t=1, grid_h=2, grid_w=4, merged_tokens=8 // 4),
     ]
-    out = expand_vision_placeholders(
+    out = view._expand_vision_placeholders(
         "<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|><|vision_start|><|image_pad|><|vision_end|>go",
         slots,
     )

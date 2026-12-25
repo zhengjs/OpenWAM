@@ -12,9 +12,7 @@ from openwam.model.architectures.connectors.last_hidden_trailing_tokens import (
     LastHiddenTrailingTokensConnector,
 )
 from openwam.model.vlm_backbone.qwen3_vl.modeling import Qwen3VLConfig, Qwen3VLForConditionalGeneration
-from openwam.model.vlm_backbone.vision_encoders import MultiViewPackingMixin
-
-pack_multiview_frames = MultiViewPackingMixin.pack_multiview_frames
+from openwam.model.vlm_backbone.vision_encoders import QwenStandardVisionEncoder
 from openwam.utils.kinematics import (
     body_axay_from_traj,
     body_vel_from_traj,
@@ -223,11 +221,8 @@ def test_qwen3_vl_native_with_left_padding_and_appended_query_embeds():
         },
     )
     model = Qwen3VLForConditionalGeneration(cfg).to(dtype=torch.float32)
-    vis = pack_multiview_frames(
+    vis = QwenStandardVisionEncoder(model.model.visual).pack_multiview_frames(
         pixel_values_by_cam={"cam_front": torch.rand(2, 4, 3, 32, 32)},
-        patch_size=16,
-        temporal_patch_size=2,
-        merge_size=2,
     )
     input_ids = torch.tensor(
         [

@@ -42,7 +42,6 @@ from openwam.model.architectures.vla.vlm_components import (
     LLMDecoderOutput,
     MultimodalState,
     QwenMultimodalView,
-    tokenize_text_inputs,
 )
 from openwam.model.vlm_backbone import build_vlm_backbone
 from openwam.model.vlm_backbone.multimodal_merge import MultimodalMerger
@@ -288,7 +287,7 @@ class BaseVLAArchitecture(BaseArchitecture):
                 else len(batch.prompt or [])
             )
             return None, None, [[] for _ in range(bsz)]
-        return self._vision_encoder.encode_from_batch(batch, obs_image_size=obs_image_size)
+        return self._vision_encoder.forward(batch, obs_image_size=obs_image_size)
 
     def _merge_multimodal_embeddings(
         self,
@@ -479,22 +478,8 @@ class BaseVLAArchitecture(BaseArchitecture):
                 out["mm_token_type_ids"] = (input_ids == img_tok_id).to(torch.int32)
             return out
 
-        processor = self._vlm_view.processor
-        if processor is None:
-            raise RuntimeError(
-                f"{type(self.vlm_backbone).__name__} requires a loaded AutoProcessor when input_ids are absent."
-            )
         instructions = self._prepare_prompts(batch)
-        text_inputs = tokenize_text_inputs(
-            instructions,
-            per_sample_slots,
-            processor,
-            prompt_style=getattr(self.vlm_backbone, "_prompt_style", "chat_messages"),
-            add_generation_prompt=getattr(self.vlm_backbone, "_add_generation_prompt", True),
-            max_length=getattr(self.vlm_backbone, "_max_length", None),
-            image_token_id=img_tok_id,
-        )
-        return {k: v.to(device=device) for k, v in text_inputs.items()}
+        return self._vlm_view.tokenize_text_inputs(instructions, per_sample_slots)
 
     def _extract_llm_outputs(
         self,

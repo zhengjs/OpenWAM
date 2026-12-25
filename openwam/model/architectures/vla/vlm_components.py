@@ -22,9 +22,6 @@ __all__ = [
     "MultimodalState",
     "LLMDecoderOutput",
     "QwenMultimodalView",
-    "expand_vision_placeholders",
-    "render_prompt_texts",
-    "tokenize_text_inputs",
 ]
 
 _CAM_PLACEHOLDER_RE = re.compile(r"<(cam_[a-zA-Z0-9_]+(?<!_start)(?<!_end))>")
@@ -52,175 +49,6 @@ class LLMDecoderOutput:
     last_hidden_state: Tensor
     selected_hidden: Union[Tensor, List[Tensor]]
     attention_mask: Optional[Tensor] = None
-
-
-def _expand_generic_placeholders(
-    prompt: str,
-    slots: Sequence[VisionSlotMeta],
-    *,
-    image_token: str = "<|image_pad|>",
-    vision_start: str = "<|vision_start|>",
-    vision_end: str = "<|vision_end|>",
-) -> str:
-    blocks = [f"{vision_start}{image_token * int(s.merged_tokens)}{vision_end}" for s in slots]
-    if not blocks:
-        return prompt
-    single = f"{vision_start}{image_token}{vision_end}"
-    if prompt.count(single) == len(blocks):
-        parts = prompt.split(single)
-        out = [parts[0]]
-        for block, tail in zip(blocks, parts[1:]):
-            out.append(block)
-            out.append(tail)
-        return "".join(out)
-    raise ValueError(
-        f"Cannot align {len(blocks)} vision slots with prompt placeholders "
-        f"(found {prompt.count(single)} generic placeholders)"
-    )
-
-
-def expand_vision_placeholders(
-    prompt: str,
-    slots: Sequence[VisionSlotMeta],
-    *,
-    image_token: str = "<|image_pad|>",
-    vision_start: str = "<|vision_start|>",
-    vision_end: str = "<|vision_end|>",
-) -> str:
-    """Expand per-camera or generic placeholders in a pre-templated prompt."""
-    if not slots:
-        return prompt
-
-    by_cam: Dict[str, List[VisionSlotMeta]] = {}
-    for slot in slots:
-        by_cam.setdefault(slot.cam_name, []).append(slot)
-
-    found_cams = _CAM_PLACEHOLDER_RE.findall(prompt)
-    if found_cams:
-        expected_order = list(by_cam.keys())
-        if found_cams != expected_order:
-            raise ValueError(
-                f"Camera placeholder order mismatch: prompt has {found_cams}, "
-                f"packed slots have {expected_order}"
-            )
-        text = prompt
-        for cam_name, cam_slots in by_cam.items():
-            marker = f"<{cam_name}>"
-            if text.count(marker) != 1:
-                raise ValueError(
-                    f"Expected exactly 1 occurrence of {marker!r} in prompt, got {text.count(marker)}"
-                )
-            wrapped_marker = f"{vision_start}{marker}{vision_end}"
-            n_tokens = sum(int(s.merged_tokens) for s in cam_slots)
-            pad_seq = image_token * n_tokens
-            if wrapped_marker in text:
-                text = text.replace(wrapped_marker, f"{vision_start}{pad_seq}{vision_end}", 1)
-            else:
-                text = text.replace(marker, f"{vision_start}{pad_seq}{vision_end}", 1)
-        return text
-
-    return _expand_generic_placeholders(
-        prompt,
-        slots,
-        image_token=image_token,
-        vision_start=vision_start,
-        vision_end=vision_end,
-    )
-
-
-def render_prompt_texts(
-    prompts: Sequence[str],
-    per_sample_slots: Sequence[Sequence[VisionSlotMeta]],
-    processor,
-    *,
-    prompt_style: str = "chat_messages",
-    add_generation_prompt: bool = True,
-) -> List[str]:
-    """Render raw or pre-templated prompts aligned with packed vision slots."""
-    if len(prompts) != len(per_sample_slots):
-        raise ValueError(
-            f"prompts length ({len(prompts)}) != per_sample_slots length ({len(per_sample_slots)})"
-        )
-    image_token = getattr(processor, "image_token", "<|image_pad|>")
-    vision_start = getattr(processor, "vision_start_token", "<|vision_start|>")
-    vision_end = getattr(processor, "vision_end_token", "<|vision_end|>")
-    rendered: List[str] = []
-    for prompt, slots in zip(prompts, per_sample_slots):
-        if "<|im_start|>" in prompt:
-            rendered.append(
-                expand_vision_placeholders(
-                    prompt,
-                    slots,
-                    image_token=image_token,
-                    vision_start=vision_start,
-                    vision_end=vision_end,
-                )
-            )
-            continue
-        content = [{"type": "image"} for _ in slots] + [{"type": "text", "text": prompt}]
-        base_text = processor.apply_chat_template(
-            [{"role": "user", "content": content}],
-            tokenize=False,
-            add_generation_prompt=(False if prompt_style == "processor_text" else add_generation_prompt),
-        )
-        rendered.append(
-            _expand_generic_placeholders(
-                base_text,
-                slots,
-                image_token=image_token,
-                vision_start=vision_start,
-                vision_end=vision_end,
-            )
-        )
-    return rendered
-
-
-def tokenize_text_inputs(
-    prompts: Sequence[str],
-    per_sample_slots: Sequence[Sequence[VisionSlotMeta]],
-    processor,
-    *,
-    prompt_style: str = "chat_messages",
-    add_generation_prompt: bool = True,
-    max_length: Optional[int] = None,
-    image_token_id: Optional[int] = None,
-) -> Dict[str, Tensor]:
-    """Render and tokenize prompts into ``input_ids`` / ``attention_mask`` / ``mm_token_type_ids``."""
-    texts = render_prompt_texts(
-        prompts,
-        per_sample_slots,
-        processor,
-        prompt_style=prompt_style,
-        add_generation_prompt=add_generation_prompt,
-    )
-    tok_kwargs = {"text": texts, "return_tensors": "pt", "padding": True}
-    if max_length is not None:
-        tok_kwargs.update(truncation=True, max_length=max_length)
-    tok_out = processor.tokenizer(**tok_kwargs)
-    input_ids = tok_out["input_ids"]
-    attention_mask = tok_out["attention_mask"]
-
-    out: Dict[str, Tensor] = {
-        "input_ids": input_ids,
-        "attention_mask": attention_mask,
-    }
-    img_tok_id = image_token_id
-    if img_tok_id is None:
-        tok = getattr(processor, "tokenizer", None)
-        image_token = getattr(processor, "image_token", "<|image_pad|>")
-        if tok is not None and hasattr(tok, "convert_tokens_to_ids"):
-            tid = tok.convert_tokens_to_ids(image_token)
-            img_tok_id = int(tid) if isinstance(tid, int) and tid >= 0 else None
-    if img_tok_id is not None and any(len(s) > 0 for s in per_sample_slots):
-        expected_counts = [sum(int(s.merged_tokens) for s in slots) for slots in per_sample_slots]
-        actual_counts = (input_ids == img_tok_id).sum(dim=1).tolist()
-        if actual_counts != expected_counts:
-            raise ValueError(
-                f"Image placeholder count mismatch after tokenization: "
-                f"actual={actual_counts}, expected={expected_counts}"
-            )
-        out["mm_token_type_ids"] = (input_ids == img_tok_id).to(torch.int32)
-    return out
 
 
 class QwenMultimodalView:
@@ -315,6 +143,139 @@ class QwenMultimodalView:
         image_mean = tuple(getattr(ip, "image_mean", (0.5, 0.5, 0.5)))
         image_std = tuple(getattr(ip, "image_std", (0.5, 0.5, 0.5)))
         return QwenStandardVisionEncoder(tower, image_mean=image_mean, image_std=image_std)
+
+    def _vision_special_tokens(self) -> Tuple[str, str, str]:
+        proc = self.processor
+        return (
+            getattr(proc, "image_token", "<|image_pad|>"),
+            getattr(proc, "vision_start_token", "<|vision_start|>"),
+            getattr(proc, "vision_end_token", "<|vision_end|>"),
+        )
+
+    def _expand_generic_placeholders(self, prompt: str, slots: Sequence[VisionSlotMeta]) -> str:
+        image_token, vision_start, vision_end = self._vision_special_tokens()
+        blocks = [f"{vision_start}{image_token * int(s.merged_tokens)}{vision_end}" for s in slots]
+        if not blocks:
+            return prompt
+        single = f"{vision_start}{image_token}{vision_end}"
+        if prompt.count(single) == len(blocks):
+            parts = prompt.split(single)
+            out = [parts[0]]
+            for block, tail in zip(blocks, parts[1:]):
+                out.append(block)
+                out.append(tail)
+            return "".join(out)
+        raise ValueError(
+            f"Cannot align {len(blocks)} vision slots with prompt placeholders "
+            f"(found {prompt.count(single)} generic placeholders)"
+        )
+
+    def _expand_vision_placeholders(self, prompt: str, slots: Sequence[VisionSlotMeta]) -> str:
+        """Expand per-camera or generic placeholders in a pre-templated prompt."""
+        if not slots:
+            return prompt
+
+        image_token, vision_start, vision_end = self._vision_special_tokens()
+        by_cam: Dict[str, List[VisionSlotMeta]] = {}
+        for slot in slots:
+            by_cam.setdefault(slot.cam_name, []).append(slot)
+
+        found_cams = _CAM_PLACEHOLDER_RE.findall(prompt)
+        if found_cams:
+            expected_order = list(by_cam.keys())
+            if found_cams != expected_order:
+                raise ValueError(
+                    f"Camera placeholder order mismatch: prompt has {found_cams}, "
+                    f"packed slots have {expected_order}"
+                )
+            text = prompt
+            for cam_name, cam_slots in by_cam.items():
+                marker = f"<{cam_name}>"
+                if text.count(marker) != 1:
+                    raise ValueError(
+                        f"Expected exactly 1 occurrence of {marker!r} in prompt, got {text.count(marker)}"
+                    )
+                wrapped_marker = f"{vision_start}{marker}{vision_end}"
+                n_tokens = sum(int(s.merged_tokens) for s in cam_slots)
+                pad_seq = image_token * n_tokens
+                if wrapped_marker in text:
+                    text = text.replace(wrapped_marker, f"{vision_start}{pad_seq}{vision_end}", 1)
+                else:
+                    text = text.replace(marker, f"{vision_start}{pad_seq}{vision_end}", 1)
+            return text
+
+        return self._expand_generic_placeholders(prompt, slots)
+
+    def _render_prompt_texts(
+        self,
+        prompts: Sequence[str],
+        per_sample_slots: Sequence[Sequence[VisionSlotMeta]],
+    ) -> List[str]:
+        """Render raw or pre-templated prompts aligned with packed vision slots."""
+        if len(prompts) != len(per_sample_slots):
+            raise ValueError(
+                f"prompts length ({len(prompts)}) != per_sample_slots length ({len(per_sample_slots)})"
+            )
+        processor = self.processor
+        prompt_style = getattr(self._backbone, "_prompt_style", "chat_messages")
+        add_generation_prompt = getattr(self._backbone, "_add_generation_prompt", True)
+        rendered: List[str] = []
+        for prompt, slots in zip(prompts, per_sample_slots):
+            if "<|im_start|>" in prompt:
+                rendered.append(self._expand_vision_placeholders(prompt, slots))
+                continue
+            content = [{"type": "image"} for _ in slots] + [{"type": "text", "text": prompt}]
+            base_text = processor.apply_chat_template(
+                [{"role": "user", "content": content}],
+                tokenize=False,
+                add_generation_prompt=(False if prompt_style == "processor_text" else add_generation_prompt),
+            )
+            rendered.append(self._expand_generic_placeholders(base_text, slots))
+        return rendered
+
+    def tokenize_text_inputs(
+        self,
+        prompts: Sequence[str],
+        per_sample_slots: Sequence[Sequence[VisionSlotMeta]],
+    ) -> Dict[str, Tensor]:
+        """Render and tokenize prompts into ``input_ids`` / ``attention_mask`` / ``mm_token_type_ids``."""
+        processor = self.processor
+        if processor is None:
+            raise RuntimeError(
+                f"{type(self._backbone).__name__} requires a loaded AutoProcessor when input_ids are absent."
+            )
+        texts = self._render_prompt_texts(prompts, per_sample_slots)
+        max_length = getattr(self._backbone, "_max_length", None)
+        tok_kwargs = {"text": texts, "return_tensors": "pt", "padding": True}
+        if max_length is not None:
+            tok_kwargs.update(truncation=True, max_length=max_length)
+        tok_out = processor.tokenizer(**tok_kwargs)
+        input_ids = tok_out["input_ids"]
+        attention_mask = tok_out["attention_mask"]
+
+        out: Dict[str, Tensor] = {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+        }
+        img_tok_id = self.image_token_id
+        if img_tok_id is None:
+            tok = getattr(processor, "tokenizer", None)
+            image_token, _, _ = self._vision_special_tokens()
+            if tok is not None and hasattr(tok, "convert_tokens_to_ids"):
+                tid = tok.convert_tokens_to_ids(image_token)
+                img_tok_id = int(tid) if isinstance(tid, int) and tid >= 0 else None
+        if img_tok_id is not None and any(len(s) > 0 for s in per_sample_slots):
+            expected_counts = [sum(int(s.merged_tokens) for s in slots) for slots in per_sample_slots]
+            actual_counts = (input_ids == img_tok_id).sum(dim=1).tolist()
+            if actual_counts != expected_counts:
+                raise ValueError(
+                    f"Image placeholder count mismatch after tokenization: "
+                    f"actual={actual_counts}, expected={expected_counts}"
+                )
+            out["mm_token_type_ids"] = (input_ids == img_tok_id).to(torch.int32)
+
+        device = self.device
+        return {k: v.to(device=device) for k, v in out.items()}
 
     def compute_position_ids(self, mm_state: MultimodalState) -> Optional[Tensor]:
         """Compute 3D M-RoPE ``position_ids`` (``[3, B, L]``) via the model's native API.

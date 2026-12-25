@@ -6,9 +6,7 @@ import torch
 
 from openwam.model.vlm_backbone.qwen2_5 import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
 from openwam.model.vlm_backbone.qwen3_5 import Qwen3_5Config, Qwen3_5ForConditionalGeneration
-from openwam.model.vlm_backbone.vision_encoders import MultiViewPackingMixin
-
-pack_multiview_frames = MultiViewPackingMixin.pack_multiview_frames
+from openwam.model.vlm_backbone.vision_encoders import QwenStandardVisionEncoder
 
 
 def test_qwen2_5_tiny_multiview_forward_and_backward():
@@ -40,14 +38,11 @@ def test_qwen2_5_tiny_multiview_forward_and_backward():
         _attn_implementation="eager",
     )
     model = Qwen2_5_VLForConditionalGeneration(cfg).to(dtype=torch.float32)
-    vis = pack_multiview_frames(
+    vis = QwenStandardVisionEncoder(model.visual).pack_multiview_frames(
         pixel_values_by_cam={
             "cam_front": torch.rand(1, 4, 3, 28, 56),
             "cam_rear": torch.rand(1, 4, 3, 28, 28),
         },
-        patch_size=14,
-        temporal_patch_size=2,
-        merge_size=2,
     )
     # cam_front: [2,2,4] -> 4 tokens; cam_rear: [2,2,2] -> 2 tokens; total = 6
     input_ids = torch.tensor([[10, 2, 4, 4, 4, 4, 3, 11, 2, 4, 4, 3, 12]], dtype=torch.long)
@@ -100,14 +95,11 @@ def test_qwen3_5_tiny_multiview_forward_and_backward():
         },
     )
     model = Qwen3_5ForConditionalGeneration(cfg).to(dtype=torch.float32)
-    vis = pack_multiview_frames(
+    vis = QwenStandardVisionEncoder(model.model.visual).pack_multiview_frames(
         pixel_values_by_cam={
             "cam_front": torch.rand(1, 4, 3, 32, 64),
             "cam_rear": torch.rand(1, 4, 3, 32, 32),
         },
-        patch_size=16,
-        temporal_patch_size=2,
-        merge_size=2,
     )
     input_ids = torch.tensor([[10, 2, 4, 4, 4, 4, 3, 11, 2, 4, 4, 3, 12]], dtype=torch.long)
     mm_types = (input_ids == 4).to(torch.int32)

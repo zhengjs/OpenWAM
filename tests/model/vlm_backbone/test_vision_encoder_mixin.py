@@ -12,13 +12,16 @@ from openwam.contracts.data_contract import ModelInputBatch
 from openwam.model.architectures.vla.vlm_components import (
     MultimodalState,
     QwenMultimodalView,
-    expand_vision_placeholders,
 )
 from openwam.model.vlm_backbone.qwen2_5 import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
 from openwam.model.vlm_backbone.qwen3_5 import Qwen3_5Config, Qwen3_5ForConditionalGeneration
 from openwam.model.vlm_backbone.qwen3_vl.modeling import Qwen3VLForConditionalGeneration
-from openwam.model.vlm_backbone.vision_encoders import MultiViewPackingMixin, QwenStandardVisionEncoder
-from openwam.model.vlm_backbone.vision_types import VisionSlotMeta
+from openwam.model.vlm_backbone.vision_encoders import (
+    BaseVisionEncoder,
+    MultiViewPackingMixin,
+    QwenStandardVisionEncoder,
+)
+from openwam.model.vlm_backbone.vision_types import VisionOutput, VisionSlotMeta
 
 
 class _DummyVisionTower(nn.Module):
@@ -44,12 +47,8 @@ def test_pack_multiview_frames_heterogeneous_resolutions():
         "cam_front": torch.randint(0, 256, (b, t, 3, 64, 96), dtype=torch.uint8),
         "cam_rear": torch.randint(0, 256, (b, t, 3, 32, 64), dtype=torch.uint8),
     }
-    vis = MultiViewPackingMixin.pack_multiview_frames(
-        pixel_values_by_cam=by_cam,
-        patch_size=16,
-        temporal_patch_size=2,
-        merge_size=2,
-    )
+    packer = QwenStandardVisionEncoder(_DummyVisionTower(out_dim=16))
+    vis = packer.pack_multiview_frames(pixel_values_by_cam=by_cam)
     # T=3 padded to 4 -> grid_t=2; front: 4x6, rear: 2x4
     assert vis.grid_thw.tolist() == [[2, 4, 6], [2, 2, 4], [2, 4, 6], [2, 2, 4]]
     assert len(vis.per_sample_slots) == 2
@@ -58,13 +57,20 @@ def test_pack_multiview_frames_heterogeneous_resolutions():
 
 def test_qwen_standard_vision_encoder_pure_tensor_and_batch_modes():
     enc = QwenStandardVisionEncoder(_DummyVisionTower(out_dim=16))
+    assert not isinstance(enc, nn.Module)
 
-    # 1. Pure-tensor forward (ONNX/TRT export signature)
+    # 1. Pure-tensor forward_trt and to_trt_module (ONNX/TRT export signature)
     grid = torch.tensor([[1, 2, 4]], dtype=torch.long)
     px = torch.randn(8, 3 * 2 * 16 * 16)
-    merged, deepstack = enc(px, grid)
+    merged, deepstack = enc.forward_trt(px, grid)
     assert merged.shape == (2, 16)
     assert deepstack is None
+
+    trt_mod = enc.to_trt_module()
+    assert isinstance(trt_mod, nn.Module)
+    trt_merged, trt_deepstack = trt_mod(px, grid)
+    assert torch.allclose(trt_merged, merged)
+    assert trt_deepstack is None
 
     # 2. Multi-view pixel_values_by_cam
     b_mv = ModelInputBatch(
@@ -74,7 +80,7 @@ def test_qwen_standard_vision_encoder_pure_tensor_and_batch_modes():
         },
         prompt=["a", "b"],
     )
-    out, out_grid, per_sample = enc.encode_from_batch(b_mv)
+    out, out_grid, per_sample = enc.forward(b_mv)
     assert out is not None and out_grid is not None
     assert out.merged_tokens.shape == (2 * (2 + 1), 16)
     assert [sum(s.merged_tokens for s in slots) for slots in per_sample] == [3, 3]
@@ -85,28 +91,97 @@ def test_qwen_standard_vision_encoder_pure_tensor_and_batch_modes():
         image_grid_thw=torch.tensor([[1, 2, 3], [1, 2, 2]]),
         prompt=["a", "b"],
     )
-    out_p, grid_p, slots_p = enc.encode_from_batch(b_patch)
+    out_p, grid_p, slots_p = enc.forward(b_patch)
     assert out_p is not None and grid_p.tolist() == [[1, 2, 3], [1, 2, 2]]
     assert len(slots_p) == 2
 
     # 4. Text-only (no images)
     b_text = ModelInputBatch(prompt=["hello", "world"])
-    out_t, grid_t, slots_t = enc.encode_from_batch(b_text)
+    out_t, grid_t, slots_t = enc.forward(b_text)
     assert out_t is None and grid_t is None and slots_t == [[], []]
 
 
+def test_per_cam_vision_encoder_subclass_using_multiview_mixin():
+    class _DummyJepaEncoder(MultiViewPackingMixin, BaseVisionEncoder):
+        pack_mode = "per_cam"
+
+        def __init__(self, hidden_dim: int = 8, patch_sz: int = 16):
+            self._hidden = hidden_dim
+            self._patch = patch_sz
+            self.vision_model = nn.Conv2d(3, hidden_dim, kernel_size=patch_sz, stride=patch_sz)
+
+        @property
+        def patch_size(self) -> int:
+            return self._patch
+
+        @property
+        def out_hidden_size(self) -> int:
+            return self._hidden
+
+        def forward(
+            self,
+            batch: ModelInputBatch,
+            *,
+            obs_image_size=None,
+            use_last_frame_only: bool = False,
+            camera_order=None,
+        ):
+            cams, bsz = self.encode_from_batch(
+                batch,
+                pack_mode="per_cam",
+                obs_image_size=obs_image_size,
+                use_last_frame_only=use_last_frame_only,
+                camera_order=camera_order,
+            )
+            if not cams:
+                return None, None, [[] for _ in range(bsz)]
+
+            per_cam_seq = []
+            for cam_name, cam_t in cams:
+                b, t, c, h, w = cam_t.shape
+                feat = self.vision_model(cam_t.reshape(b * t, c, h, w))
+                gh, gw = feat.shape[-2:]
+                tokens = feat.flatten(2).transpose(1, 2).reshape(b, t * gh * gw, self._hidden)
+                per_cam_seq.append((cam_name, tokens, t, gh, gw, tuple(range(t))))
+
+            merged, _, slots, per_sample_slots = self._pack_cam_sequences_to_sample_major(
+                per_cam_seq, batch_size=bsz
+            )
+            out = VisionOutput(
+                merged_tokens=merged,
+                slot_token_counts=[s.merged_tokens for s in slots],
+                out_slots=slots,
+            )
+            return out, None, per_sample_slots
+
+    enc = _DummyJepaEncoder(hidden_dim=8, patch_sz=16)
+    batch = ModelInputBatch(
+        pixel_values_by_cam={
+            "cam_front": torch.rand(2, 2, 3, 32, 48),  # 2 * (2*3) = 12 tokens/sample
+            "cam_left": torch.rand(2, 2, 3, 32, 32),   # 2 * (2*2) = 8 tokens/sample
+        },
+        prompt=["a", "b"],
+    )
+    out, grid, per_sample = enc.forward(batch)
+    assert out is not None and grid is None
+    assert out.merged_tokens.shape == (2 * (12 + 8), 8)
+    assert [sum(s.merged_tokens for s in ss) for ss in per_sample] == [20, 20]
+    assert [s.cam_name for s in per_sample[0]] == ["cam_front", "cam_left"]
+
+
 def test_expand_vision_placeholders_camera_order_and_mismatch():
+    view = QwenMultimodalView(SimpleNamespace(processor=None))
     slots = [
         VisionSlotMeta(sample_idx=0, cam_name="cam_front", grid_t=1, grid_h=4, grid_w=6, merged_tokens=6),
         VisionSlotMeta(sample_idx=0, cam_name="cam_left", grid_t=1, grid_h=2, grid_w=4, merged_tokens=2),
     ]
     prompt = "<|im_start|>user\n<|vision_start|><cam_front><|vision_end|><|vision_start|><cam_left><|vision_end|>go"
-    expanded = expand_vision_placeholders(prompt, slots)
+    expanded = view._expand_vision_placeholders(prompt, slots)
     assert expanded.count("<|image_pad|>") == 8
     assert expanded.endswith("go")
 
     with pytest.raises(ValueError, match="order mismatch"):
-        expand_vision_placeholders(
+        view._expand_vision_placeholders(
             "<|im_start|>user\n<cam_left><cam_front>go",
             slots,
         )
