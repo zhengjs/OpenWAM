@@ -44,14 +44,14 @@ Usage:
 import argparse
 import asyncio
 import json
-import logging
 import time
 from pathlib import Path
 from typing import Optional
 
 from openwam.deploy.obs_preprocess import ObsPreprocessor, ObsValidationError
+from openwam.utils.logger import get_logger, setup_logging
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # --- WebSocket message protocol (single source of truth for the server) ---
 # Benchmark clients keep their own mirror in benchmarks/utils/transport.py;
@@ -647,7 +647,7 @@ def resolve_deploy_args(args):
         yaml_ckpt = OmegaConf.select(cfg, "checkpoint_path", default=None)
         if yaml_ckpt:
             ckpt_dir = str(yaml_ckpt)
-            logging.getLogger("deploy").info("Using checkpoint from deploy yaml: %s", ckpt_dir)
+            get_logger("deploy").info("Using checkpoint from deploy yaml: %s", ckpt_dir)
         else:
             raise ValueError("--ckpt-dir is required (or set checkpoint_path in the deploy yaml)")
 
@@ -661,11 +661,8 @@ def main(argv: Optional[list[str]] = None):
     parser = _build_argparser()
     args = parser.parse_args(argv)
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
-    _log_attention_backends(logging.getLogger("deploy"))
+    setup_logging(level="INFO")
+    _log_attention_backends(get_logger("deploy"))
 
     try:
         cfg, ckpt_dir = resolve_deploy_args(args)
@@ -685,7 +682,7 @@ def main(argv: Optional[list[str]] = None):
         ckpt_name=args.ckpt_name,
         readiness_token=args.readiness_token,
     )
-    logging.getLogger("deploy").info(
+    get_logger("deploy").info(
         "Inference engine ready — steps=%d denoise_mode=%s",
         OmegaConf.select(server.cfg, "inference.denoise_steps", default=20),
         OmegaConf.select(server.cfg, "inference.denoise_mode", default="sync"),

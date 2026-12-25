@@ -8,15 +8,15 @@ embeddings (aligned to ``VOCAB_SIZE_MULTIPLE`` with neutral initialization).
 from __future__ import annotations
 
 import inspect
-import logging
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
 
 from openwam.utils.constant import VLM_SPECIAL_TOKENS
+from openwam.utils.logger import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 __all__ = [
     "VOCAB_SIZE_MULTIPLE",

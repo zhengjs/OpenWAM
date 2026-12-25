@@ -35,27 +35,11 @@ def _force_flush_excepthook(exc_type, exc_value, exc_tb):
 
 sys.excepthook = _force_flush_excepthook
 
+from openwam.utils.logger import get_logger, setup_logging
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-
-class _StartupNoiseFilter(logging.Filter):
-    # Hide optional compiler probes while keeping warnings and errors visible.
-    _HIDDEN_PREFIXES = ("gcc -pthread ", "NCCL version ")
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        message = record.getMessage()
-        return not (record.name == "root" and message.startswith(self._HIDDEN_PREFIXES))
-
-
-def _install_startup_noise_filter() -> None:
-    # Suppress verbose optional-op probes emitted by DeepSpeed/distutils.
-    noise_filter = _StartupNoiseFilter()
-    root = logging.getLogger()
-    for handler in root.handlers:
-        handler.addFilter(noise_filter)
-
-
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__, log_name="train")
 
 
 def _build_accelerator(cfg: DictConfig):
@@ -72,8 +56,7 @@ def _build_accelerator(cfg: DictConfig):
         mixed_precision = "no"
 
     distributed = any(k in os.environ for k in ("RANK", "WORLD_SIZE", "LOCAL_RANK"))
-    if os.environ.get("LOCAL_RANK", "0") == "0":
-        logger.info("mixed_precision = %s (distributed=%s)", mixed_precision, distributed)
+    logger.info("mixed_precision = %s (distributed=%s)", mixed_precision, distributed)
 
     if not distributed:
         return accelerate.Accelerator(
@@ -149,7 +132,11 @@ def _train_openwam(cfg: DictConfig) -> None:
 
 @hydra.main(version_base=None, config_path=str(PROJECT_ROOT / "configs"), config_name="train")
 def main(cfg: DictConfig) -> None:
-    _install_startup_noise_filter()
+    proj_out = OmegaConf.select(cfg, "project.output_dir", default=None)
+    setup_logging(
+        log_dir=os.path.join(str(proj_out), "logs") if proj_out else None,
+        filter_startup_noise=True,
+    )
 
     # Only print on rank 0
     local_rank = int(os.environ.get("LOCAL_RANK", 0))

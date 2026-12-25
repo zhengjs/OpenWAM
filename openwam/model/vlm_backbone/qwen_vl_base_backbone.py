@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import os
 import shutil
 from abc import abstractmethod
@@ -19,8 +18,9 @@ from openwam.model.utils.special_tokens import (
     register_special_tokens as _register_special_tokens_impl,
 )
 from openwam.model.vlm_backbone.base import VlmBackbone
+from openwam.utils.logger import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class QwenBaseVLMBackbone(VlmBackbone):

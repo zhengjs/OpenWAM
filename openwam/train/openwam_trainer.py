@@ -21,7 +21,6 @@ Usage:
     trainer.train()
 """
 
-import logging
 import math
 import time as _time
 
@@ -56,7 +55,9 @@ from openwam.train.utils.training_utils import (
     write_debug_loss_row,
 )
 
-logger = logging.getLogger(__name__)
+from openwam.utils.logger import get_logger, set_log_dir
+
+logger = get_logger(__name__)
 
 
 def _apply_debug_num_layers(model_cfg, num_layers: int) -> None:
@@ -105,8 +106,7 @@ class OpenWAMTrainer:
         self._run_seed = int(yaml_seed) if yaml_seed is not None else None
         if self._run_seed is not None:
             seed_process(self._run_seed, rank=self._rank)
-            if self._rank == 0:
-                logger.info("Reproducible mode: cfg.project.seed=%d (rank=%d)", self._run_seed, self._rank)
+            logger.info("Reproducible mode: cfg.project.seed=%d (rank=%d)", self._run_seed, self._rank)
 
         t = cfg.training
         m = cfg.model
@@ -602,6 +602,7 @@ class OpenWAMTrainer:
             )
         if resume_state_dir is not None:
             output_path = os.path.dirname(resume_state_dir)
+            set_log_dir(os.path.join(output_path, "logs"), migrate_existing=True)
             logger.info("[resume] reusing run dir %s (state=%s)", output_path, os.path.basename(resume_state_dir))
             # Keep the checkpoint-dir deploy artifact; refuse resume when it
             # diverges from the dataset transform (legacy or regenerated stats).
@@ -637,6 +638,8 @@ class OpenWAMTrainer:
             path_list = [output_path] if is_main else [None]
             dist.broadcast_object_list(path_list, src=0)
             output_path = path_list[0]
+        if output_path:
+            set_log_dir(os.path.join(output_path, "logs"), migrate_existing=True)
         logger.info("Checkpoints will be saved to %s", output_path)
         return output_path, None
 

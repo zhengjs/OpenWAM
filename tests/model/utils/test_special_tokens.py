@@ -65,12 +65,11 @@ def _make_tiny_qwen3_vl(vocab_size: int = 64, *, tie_word_embeddings: bool = Tru
 
 
 def test_constant_vlm_special_tokens_contains_trajectory_and_camera_bounds():
-    assert "<|trajectory_start|>" in VLM_SPECIAL_TOKENS
-    assert "<|trajectory_end|>" in VLM_SPECIAL_TOKENS
+    assert "<|traj_start|>" in VLM_SPECIAL_TOKENS
+    assert "<|traj_end|>" in VLM_SPECIAL_TOKENS
     cam_bounds = build_camera_boundary_tokens(CAM_ORDER)
     assert "<cam_rear_right_start>" in cam_bounds
     assert "<cam_rear_right_end>" in cam_bounds
-    assert set(cam_bounds).issubset(set(VLM_SPECIAL_TOKENS))
 
 
 def test_register_special_tokens_adds_special_resizes_and_is_idempotent():

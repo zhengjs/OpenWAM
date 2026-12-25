@@ -26,7 +26,6 @@ component access and 3D M-RoPE dispatch go through :class:`QwenMultimodalView`
 from __future__ import annotations
 
 import inspect
-import logging
 from dataclasses import asdict, is_dataclass
 from typing import Dict, List, Optional, Union
 
@@ -46,8 +45,9 @@ from openwam.model.architectures.vla.vlm_components import (
 from openwam.model.vlm_backbone import build_vlm_backbone
 from openwam.model.vlm_backbone.multimodal_merge import MultimodalMerger
 from openwam.model.vlm_backbone.vision_types import VisionOutput, VisionSlotMeta
+from openwam.utils.logger import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 def _merge_dict(base: dict, override: dict) -> dict:
