@@ -28,6 +28,7 @@ ACTION_DIM, HORIZON, STATE_DIM = 4, 3, 5
 NUM_VL_LAYERS = 2
 IMAGE_TOKEN_ID = 151655
 ACTION_TOKEN_ID = 151669
+QUERY_TOKEN_ID = 151670
 
 # Fixed-seed losses (seed 42 build / seed 0 batch, deterministic stub VLM running
 # the full encode_vision -> build_text_inputs -> MultimodalMerger -> language_model
@@ -47,6 +48,8 @@ class _StubTokenizer:
             return ACTION_TOKEN_ID
         if text == "<|image_pad|>":
             return IMAGE_TOKEN_ID
+        if text == "<|query|>":
+            return QUERY_TOKEN_ID
         return 1
 
     def __call__(self, text, return_tensors=None, padding=True, add_special_tokens=False, **_):

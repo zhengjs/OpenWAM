@@ -162,10 +162,27 @@ class BaseVLAArchitecture(BaseArchitecture):
     ) -> MultimodalState:
         """Right-append ``query_embeds`` (``[B, Q, H]``) onto ``mm_state``.
 
-        Synchronously extends ``input_ids`` (with ``pad_token_id``),
-        ``attention_mask`` (with ``1``), ``mm_token_type_ids`` (with ``0``),
-        and ``visual_pos_masks`` (with ``False``) while preserving
-        ``orig_input_ids`` for CE loss masking.
+        Query slots are VALID tokens: attended by the decoder, never
+        supervised, never routed as visual positions. The fill value per
+        aligned field is load-bearing — check the consumers listed below
+        before changing any of them:
+
+        - ``input_ids`` <- ``query_token_id``: a semantic-free placeholder
+          (embeddings bypass via ``inputs_embeds``); must not collide with
+          vision special ids, which id-based consumers (Qwen
+          ``get_rope_index``, ``derive_mm_token_type_ids``) route as visual
+          positions.
+        - ``attention_mask`` <- ``1``: query slots MUST be attended — the
+          opposite of real padding's ``0``; a ``0`` here would hide them from
+          the decoder entirely.
+        - ``mm_token_type_ids`` <- ``0`` (text): locked by the Qwen mRoPE
+          groupby value space {0 text, 1 image, 2 video}; ``0`` merges query
+          slots with trailing text into one segment receiving sequential
+          positions.
+        - ``visual_pos_masks`` <- ``False``: never overwritten by deepstack
+          visual injection.
+        - ``orig_input_ids`` stays untouched: CE loss never supervises query
+          slots.
         """
         bsz, q_len, _ = query_embeds.shape
         if mm_state.input_ids.shape[0] != bsz:
@@ -175,11 +192,11 @@ class BaseVLAArchitecture(BaseArchitecture):
         q_embeds = query_embeds.to(device=mm_state.inputs_embeds.device, dtype=mm_state.inputs_embeds.dtype)
         inputs_embeds = torch.cat([mm_state.inputs_embeds, q_embeds], dim=1)
 
-        pad_id = self._vlm_view.pad_token_id
-        pad_ids = torch.full(
-            (bsz, q_len), pad_id, dtype=mm_state.input_ids.dtype, device=mm_state.input_ids.device
+        query_id = self._vlm_view.query_token_id
+        query_ids = torch.full(
+            (bsz, q_len), query_id, dtype=mm_state.input_ids.dtype, device=mm_state.input_ids.device
         )
-        input_ids = torch.cat([mm_state.input_ids, pad_ids], dim=1)
+        input_ids = torch.cat([mm_state.input_ids, query_ids], dim=1)
 
         attention_mask = mm_state.attention_mask
         if attention_mask is not None:

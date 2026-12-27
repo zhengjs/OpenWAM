@@ -17,6 +17,10 @@ from torch import Tensor
 
 from openwam.model.vlm_backbone.vision_encoders import QwenStandardVisionEncoder
 from openwam.model.vlm_backbone.vision_types import VisionSlotMeta
+from openwam.utils.constant import QUERY_TOKEN
+from openwam.utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 __all__ = [
     "MultimodalState",
@@ -61,6 +65,7 @@ class QwenMultimodalView:
 
     def __init__(self, vlm_backbone: nn.Module):
         self._backbone = vlm_backbone
+        self._query_token_id: Optional[int] = None  # lazily resolved, cached
 
     @property
     def vlm_model(self) -> nn.Module:
@@ -112,6 +117,75 @@ class QwenMultimodalView:
         if cfg_pad is not None:
             return int(cfg_pad)
         raise ValueError(f"{type(self._backbone).__name__}: cannot determine pad_token_id.")
+
+    @property
+    def query_token_id(self) -> int:
+        """Placeholder id that ``input_ids`` uses for appended query slots.
+
+        Resolved once and cached; see :meth:`_resolve_query_token_id`.
+        """
+        if self._query_token_id is None:
+            self._query_token_id = self._resolve_query_token_id()
+        return self._query_token_id
+
+    def _vision_special_ids(self) -> set:
+        """Config-declared ids that id-based consumers route as visual positions."""
+        cfg = getattr(self.vlm_model, "config", None)
+        ids = set()
+        for attr in ("image_token_id", "video_token_id", "vision_start_token_id", "vision_end_token_id"):
+            tid = getattr(cfg, attr, None)
+            if tid is not None:
+                ids.add(int(tid))
+        return ids
+
+    def _resolve_query_token_id(self) -> int:
+        """Pick the ``input_ids`` placeholder id for appended query slots.
+
+        Query slots are VALID tokens (``attention_mask=1``); their embeddings
+        bypass ``input_ids`` via ``inputs_embeds``, so the id only feeds
+        id-based utilities (mRoPE index, mm-type derivation). Prefer the
+        registered ``<|query|>`` special token; fall back to ``pad_token_id``
+        (a semantic mismatch — pads mean invalid filler — hence the warning).
+        The chosen id must never equal a vision special id, which id-based
+        consumers (Qwen ``get_rope_index``, ``derive_mm_token_type_ids``)
+        interpret as visual positions.
+        """
+        vision_ids = self._vision_special_ids()
+        tok = getattr(self.processor, "tokenizer", None)
+        convert = getattr(tok, "convert_tokens_to_ids", None)
+        qid: Optional[int] = None
+        if callable(convert):
+            try:
+                cand = convert(QUERY_TOKEN)
+            except Exception:
+                cand = None
+            unk = getattr(tok, "unk_token_id", None)    # unknown token id
+            if isinstance(cand, int) and cand >= 0 and cand != unk:
+                qid = int(cand)
+        if qid is not None and qid in vision_ids:
+            logger.warning(
+                "%s id %d collides with vision special ids %s; falling back to pad_token_id.",
+                QUERY_TOKEN,
+                qid,
+                sorted(vision_ids),
+            )
+            qid = None
+        if qid is not None:
+            return qid
+        pad = self.pad_token_id
+        if pad in vision_ids:
+            raise ValueError(
+                f"pad_token_id {pad} collides with vision special ids {sorted(vision_ids)}; "
+                f"no safe placeholder id for query slots — register '{QUERY_TOKEN}'."
+            )
+        logger.warning(
+            "Query slots fall back to pad_token_id (%d) as the input_ids placeholder; register "
+            "'%s' (VLM_SPECIAL_TOKENS) for a semantic id. Query slots are valid tokens "
+            "(attention_mask=1), unlike real padding.",
+            pad,
+            QUERY_TOKEN,
+        )
+        return pad
 
     @property
     def device(self) -> torch.device:

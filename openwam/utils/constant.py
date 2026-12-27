@@ -56,11 +56,17 @@ def build_camera_boundary_tokens(cam_names: Sequence[str]) -> tuple[str, ...]:
     return tuple(tokens)
 
 
+#: Placeholder token filling ``input_ids`` for appended learnable query slots
+#: (see ``QwenMultimodalView.query_token_id``). Query slots are VALID tokens
+#: (attention_mask=1) whose embeddings bypass ``input_ids`` via ``inputs_embeds``.
+QUERY_TOKEN: str = "<|query|>"
+
 #: Unified special tokens registered into the VLM tokenizer & embedding table at init.
 #: Add or remove architecture-level boundary/control tokens here.
 VLM_SPECIAL_TOKENS: tuple[str, ...] = (
     "<|traj_start|>",
     "<|traj_end|>",
+    QUERY_TOKEN,
     # *build_camera_boundary_tokens(CAM_ORDER),
 )
 
