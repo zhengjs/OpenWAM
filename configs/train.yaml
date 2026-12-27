@@ -69,6 +69,10 @@ training:
 
   # --- Data loading ---
   dataset_num_workers: 8          # DataLoader num_workers (0 = main process)
+  padding_side: right             # Collate-side padding of input_ids/attention_mask/vlm_labels to batch max length:
+                                  #   right (default, standard training) / left (batched-generation style; every sample's
+                                  #   content ends at the sequence tail so tail-appended action query tokens stay adjacent
+                                  #   — pair with vlm_backbone.padding_side: left for the prompt/tokenizer path)
 
 project:
   name: openwam

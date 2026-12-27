@@ -181,6 +181,23 @@ def test_last_hidden_trailing_tokens_connector():
     with pytest.raises(ValueError, match="smaller than action_horizon"):
         conn(BackboneOutput(last_hidden_state=hidden[:, :2, :], context_mask=torch.ones(2, 2, dtype=torch.bool)))
 
+    # Appended-query invariant: ids without exactly action_horizon appended query
+    # positions must fail fast instead of silently conditioning on real tokens.
+    ids = torch.zeros(2, 7, dtype=torch.long)
+    appended_ids = torch.zeros(2, 7 + 4, dtype=torch.long)
+    ok = conn(
+        BackboneOutput(last_hidden_state=hidden, context_mask=torch.ones(2, 7, dtype=torch.bool)),
+        input_ids=appended_ids,
+        orig_input_ids=ids,
+    )
+    torch.testing.assert_close(ok.condition_tokens[0], hidden[:, -4:, :])
+    with pytest.raises(ValueError, match="appended query tokens"):
+        conn(
+            BackboneOutput(last_hidden_state=hidden, context_mask=torch.ones(2, 7, dtype=torch.bool)),
+            input_ids=ids,
+            orig_input_ids=ids,
+        )
+
 
 def test_qwen3_vl_native_with_left_padding_and_appended_query_embeds():
     torch.manual_seed(0)

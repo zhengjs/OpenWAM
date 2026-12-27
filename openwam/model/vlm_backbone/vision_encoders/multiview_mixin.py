@@ -258,72 +258,62 @@ class MultiViewPackingMixin:
         mode = pack_mode if pack_mode is not None else getattr(self, "pack_mode", "qwen")
         batch_size = self._infer_batch_size(batch)
 
+        pixel_values = (
+            batch.pixel_values[:, -1:]
+            if (use_last_frame_only and batch.pixel_values is not None)
+            else batch.pixel_values
+        )
+        pixel_values_by_cam = (
+            {cam: t[:, -1:] for cam, t in batch.pixel_values_by_cam.items()}
+            if (use_last_frame_only and batch.pixel_values_by_cam is not None)
+            else batch.pixel_values_by_cam
+        )
+
         if mode == "per_cam":
-            if batch.pixel_values_by_cam is None and batch.pixel_values is None:
+            if pixel_values_by_cam is None and pixel_values is None:
                 return [], batch_size
-            pv = (
-                batch.pixel_values[:, -1:]
-                if (use_last_frame_only and batch.pixel_values is not None)
-                else batch.pixel_values
-            )
-            by_cam = (
-                {cam: t[:, -1:] for cam, t in batch.pixel_values_by_cam.items()}
-                if (use_last_frame_only and batch.pixel_values_by_cam is not None)
-                else batch.pixel_values_by_cam
-            )
             factor = int(align_factor) if align_factor is not None else int(getattr(self, "patch_size", 1))
             return self._preprocess_multiview_frames(
-                pixel_values=pv,
-                pixel_values_by_cam=by_cam,
+                pixel_values=pixel_values,
+                pixel_values_by_cam=pixel_values_by_cam,
                 obs_image_size=obs_image_size,
                 align_factor=factor,
                 camera_order=camera_order,
             )
+        elif mode == "qwen":
+            if batch.image_grid_thw is not None:
+                if batch.pixel_values is None:
+                    raise ValueError("qwen_vl_patch batch requires both pixel_values and image_grid_thw")
+                pixels = batch.pixel_values
+                grid_thw = batch.image_grid_thw
+                if batch.input_ids is not None:
+                    m2 = int(self.spatial_merge_size) ** 2
+                    rows = [tuple(int(x) for x in r) for r in grid_thw.tolist()]
+                    slots = [
+                        VisionSlotMeta(
+                            sample_idx=0,
+                            cam_name=f"image_{j}",
+                            grid_t=t,
+                            grid_h=h,
+                            grid_w=w,
+                            merged_tokens=(t * h * w) // m2,
+                        )
+                        for j, (t, h, w) in enumerate(rows)
+                    ]
+                    per_sample_slots = [[] for _ in range(batch_size)]
+                else:
+                    slots, per_sample_slots = self._resolve_slots_from_grid_thw(grid_thw, batch_size)
+                return pixels, grid_thw, slots, per_sample_slots
 
-        if mode != "qwen":
+            if pixel_values_by_cam is not None or pixel_values is not None:
+                vis_batch = self.pack_multiview_frames(
+                    pixel_values=pixel_values,
+                    pixel_values_by_cam=pixel_values_by_cam,
+                    obs_image_size=obs_image_size,
+                    camera_order=camera_order,
+                )
+                return vis_batch.pixel_values, vis_batch.grid_thw, vis_batch.slots, vis_batch.per_sample_slots
+
+            return None, None, [], [[] for _ in range(batch_size)]
+        else:
             raise ValueError(f"Unsupported pack_mode: {mode!r}")
-
-        if batch.image_grid_thw is not None:
-            if batch.pixel_values is None:
-                raise ValueError("qwen_vl_patch batch requires both pixel_values and image_grid_thw")
-            pixels = batch.pixel_values
-            grid_thw = batch.image_grid_thw
-            if batch.input_ids is not None:
-                m2 = int(self.spatial_merge_size) ** 2
-                rows = [tuple(int(x) for x in r) for r in grid_thw.tolist()]
-                slots = [
-                    VisionSlotMeta(
-                        sample_idx=0,
-                        cam_name=f"image_{j}",
-                        grid_t=t,
-                        grid_h=h,
-                        grid_w=w,
-                        merged_tokens=(t * h * w) // m2,
-                    )
-                    for j, (t, h, w) in enumerate(rows)
-                ]
-                per_sample_slots = [[] for _ in range(batch_size)]
-            else:
-                slots, per_sample_slots = self._resolve_slots_from_grid_thw(grid_thw, batch_size)
-            return pixels, grid_thw, slots, per_sample_slots
-
-        if batch.pixel_values_by_cam is not None or batch.pixel_values is not None:
-            pv = (
-                batch.pixel_values[:, -1:]
-                if (use_last_frame_only and batch.pixel_values is not None)
-                else batch.pixel_values
-            )
-            by_cam = (
-                {cam: t[:, -1:] for cam, t in batch.pixel_values_by_cam.items()}
-                if (use_last_frame_only and batch.pixel_values_by_cam is not None)
-                else batch.pixel_values_by_cam
-            )
-            vis_batch = self.pack_multiview_frames(
-                pixel_values=pv,
-                pixel_values_by_cam=by_cam,
-                obs_image_size=obs_image_size,
-                camera_order=camera_order,
-            )
-            return vis_batch.pixel_values, vis_batch.grid_thw, vis_batch.slots, vis_batch.per_sample_slots
-
-        return None, None, [], [[] for _ in range(batch_size)]

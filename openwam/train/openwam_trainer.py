@@ -21,6 +21,7 @@ Usage:
     trainer.train()
 """
 
+import functools
 import math
 import time as _time
 
@@ -547,11 +548,17 @@ class OpenWAMTrainer:
         t = self.cfg.training
         has_custom_sampler = self._active_sampler is not None
         shuffle = not isinstance(self.dataset, (MixtureDataset, IterMixtureDataset)) and not has_custom_sampler
+        padding_side = str(getattr(t, "padding_side", "right") or "right")
+        if padding_side == "left":
+            logger.info(
+                "Collate left padding enabled (training.padding_side=left); pair it with "
+                "vlm_backbone.padding_side=left for the prompt/tokenizer path."
+            )
         kwargs: dict = dict(
             batch_size=batch_size,
             shuffle=shuffle,
             num_workers=int(t.dataset_num_workers),
-            collate_fn=collate_training_batch,
+            collate_fn=functools.partial(collate_training_batch, padding_side=padding_side),
             pin_memory=torch.cuda.is_available(),
         )
         if has_custom_sampler:

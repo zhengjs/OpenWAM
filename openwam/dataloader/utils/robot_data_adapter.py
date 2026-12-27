@@ -68,7 +68,7 @@ def robot_sample_to_context(
     )
 
 
-def collate_training_batch(batch, *, camera_order=None) -> ModelInputBatch:
+def collate_training_batch(batch, *, camera_order=None, padding_side="right") -> ModelInputBatch:
     """DataLoader ``collate_fn``: raw sample dicts and/or PipelineContexts ->
     one ModelInputBatch.
 
@@ -77,6 +77,10 @@ def collate_training_batch(batch, *, camera_order=None) -> ModelInputBatch:
     Track B contexts pass straight to collation. The dict branch is interim:
     it retires when the Track A worker-side pixel/tokenization chain lands
     (spec_data_zh.md §3, contract-chain closure step 4).
+
+    ``padding_side`` ("right" default / "left") is forwarded to
+    ``collate_pipeline_contexts``; left padding pairs with tail-appended
+    query tokens (see the collate module rules).
     """
     ctxs = [
         element
@@ -84,4 +88,4 @@ def collate_training_batch(batch, *, camera_order=None) -> ModelInputBatch:
         else robot_sample_to_context(element, source_name="robot")
         for element in batch
     ]
-    return collate_pipeline_contexts(ctxs, camera_order=camera_order)
+    return collate_pipeline_contexts(ctxs, camera_order=camera_order, padding_side=padding_side)

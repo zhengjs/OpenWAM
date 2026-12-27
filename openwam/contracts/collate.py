@@ -15,8 +15,11 @@ Rules (normative):
   Qwen-VL convention): no batch dim, no padding; per-image boundaries recover
   via ``cumsum(t*h*w)``.
 - Language paths are mutually exclusive: WAM raw ``prompt`` strings XOR VLA
-  ``input_ids``. ``input_ids``/``attention_mask``/``vlm_labels`` right-pad to
-  the max sequence length (pad 0 / mask 0 / labels -100).
+  ``input_ids``. ``input_ids``/``attention_mask``/``vlm_labels`` pad to the max
+  sequence length (pad 0 / mask 0 / labels -100) on the configurable
+  ``padding_side`` (default ``"right"``; ``"left"`` keeps every sample's content
+  ending at the sequence tail so tail-appended query/generation tokens stay
+  adjacent to real tokens).
 - Optional tensor fields are all-or-none; mixed presence is a hard error.
 - ``trajectory_mask`` rank reconciliation: all-1D -> ``[B, T]``; all-2D ->
   ``[B, T, D]``; mixed ranks -> hard error.
@@ -56,8 +59,8 @@ def _stack_equal_shapes(tensors: List[Tensor], name: str) -> Tensor:
     return torch.stack(tensors, dim=0)
 
 
-def _pad_1d(tensors: List[Tensor], pad_value: float, name: str) -> Tensor:
-    """Right-pad per-sample 1-D tensors to the max length -> [B, L_max]."""
+def _pad_1d(tensors: List[Tensor], pad_value: float, name: str, side: str = "right") -> Tensor:
+    """Pad per-sample 1-D tensors to the max length -> [B, L_max]."""
     for t in tensors:
         if t.dim() != 1:
             raise ValueError(f"collate: {name!r} must be per-sample 1-D [L], got {tuple(t.shape)}")
@@ -67,7 +70,8 @@ def _pad_1d(tensors: List[Tensor], pad_value: float, name: str) -> Tensor:
     for t in tensors:
         pad_len = max_len - t.shape[0]
         pad = torch.full((pad_len,), pad_vals.get(name, pad_value), dtype=t.dtype, device=t.device)
-        rows.append(torch.cat([t, pad], dim=0) if pad_len else t)
+        pieces = [pad, t] if side == "left" else [t, pad]
+        rows.append(torch.cat(pieces, dim=0) if pad_len else t)
     return torch.stack(rows, dim=0)
 
 
@@ -135,7 +139,7 @@ def _collate_visuals(ctxs: List[PipelineContext], camera_order: Optional[List[st
     return {"pixel_values": None, "pixel_values_by_cam": None, "image_grid_thw": None}
 
 
-def _collate_language(ctxs: List[PipelineContext]) -> dict:
+def _collate_language(ctxs: List[PipelineContext], side: str = "right") -> dict:
     """Resolve the exactly-one-language-path rule; returns batch kwargs."""
     prompts = [c.prompt for c in ctxs]
     ids = [c.input_ids for c in ctxs]
@@ -155,9 +159,9 @@ def _collate_language(ctxs: List[PipelineContext]) -> dict:
         _all_or_none("vlm_labels", labels)
         return {
             "prompt": None,
-            "input_ids": _pad_1d(list(ids), 0.0, "input_ids"),
-            "attention_mask": _pad_1d(list(masks), 0.0, "attention_mask") if attention else None,
-            "vlm_labels": _pad_1d(list(labels), -100.0, "vlm_labels") if vlm_labels else None,
+            "input_ids": _pad_1d(list(ids), 0.0, "input_ids", side=side),
+            "attention_mask": _pad_1d(list(masks), 0.0, "attention_mask", side=side) if attention else None,
+            "vlm_labels": _pad_1d(list(labels), -100.0, "vlm_labels", side=side) if vlm_labels else None,
         }
     return {"prompt": None, "input_ids": None, "attention_mask": None, "vlm_labels": None}
 
@@ -239,10 +243,13 @@ def collate_pipeline_contexts(
     ctxs: Sequence[PipelineContext],
     *,
     camera_order: Optional[List[str]] = None,
+    padding_side: str = "right",
 ) -> ModelInputBatch:
     """Collate N PipelineContext into one ModelInputBatch (see module rules)."""
     if not ctxs:
         raise ValueError("collate: cannot collate an empty list")
+    if padding_side not in ("left", "right"):
+        raise ValueError(f"collate: padding_side must be 'left' or 'right', got {padding_side!r}")
     ctxs = list(ctxs)
 
     videos = [c.video_mask for c in ctxs]
@@ -255,7 +262,7 @@ def collate_pipeline_contexts(
     return ModelInputBatch(
         **_collate_visuals(ctxs, camera_order),
         video_mask=video_mask,
-        **_collate_language(ctxs),
+        **_collate_language(ctxs, side=padding_side),
         **_collate_state_action(ctxs),
         sample_weights=torch.tensor([c.sample_weight for c in ctxs], dtype=torch.float32),
     )

@@ -73,6 +73,15 @@ class QwenBaseVLMBackbone(VlmBackbone):
                 raise
         if self.processor is not None and padding_side:
             self.processor.tokenizer.padding_side = padding_side
+        tokenizer = getattr(self.processor, "tokenizer", None) if self.processor is not None else None
+        if tokenizer is not None and not getattr(tokenizer, "is_fast", False):
+            # A slow (pure-Python) tokenizer makes model-side prompt tokenization
+            # in the training step scale from milliseconds to hundreds of ms.
+            logger.warning(
+                "Loaded a slow tokenizer from %s; install 'tokenizers' (or a checkpoint "
+                "with tokenizer.json) so AutoProcessor picks the fast backend.",
+                checkpoint_path,
+            )
 
         self._vocab_extended = False
         self.special_token_spec: Optional[SpecialTokenSpec] = None

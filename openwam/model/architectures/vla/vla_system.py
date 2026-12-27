@@ -14,6 +14,9 @@ import torch
 import torch.nn as nn
 
 from openwam.model.action_backbone.vla_heads import build_vla_action_head
+from openwam.model.architectures.connectors.last_hidden_trailing_tokens import (
+    LastHiddenTrailingTokensConnector,
+)
 from openwam.model.architectures.registry import register_architecture
 from openwam.model.architectures.vla.base_vla import BaseVLAArchitecture, deep_merge_defaults
 from openwam.model.architectures.vla.vlm_components import MultimodalState
@@ -207,8 +210,10 @@ class VLASystemArchitecture(BaseVLAArchitecture):
                 self.connector.action_token_id = tok.convert_tokens_to_ids("🔍")
 
         # AlonDyaw: learnable trajectory query tokens appended right of the prompt.
+        # Gate on the connector TYPE: the registry stores keys in a dict and never
+        # sets a ``name`` attribute on connector instances.
         self.trajectory_embed: Optional[nn.Parameter] = None
-        if self.connector is not None and getattr(self.connector, "name", None) == "last_hidden_trailing_tokens":
+        if isinstance(self.connector, LastHiddenTrailingTokensConnector):
             self.trajectory_embed = nn.Parameter(
                 torch.empty(1, self.action_backbone.action_horizon, self.vlm_backbone.hidden_size)
             )

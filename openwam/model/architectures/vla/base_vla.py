@@ -366,27 +366,39 @@ class BaseVLAArchitecture(BaseArchitecture):
     def _compute_language_loss(
         self, last_hidden_state: Tensor, labels: Optional[Tensor], orig_input_ids: Tensor
     ) -> Tensor:
-        """Optional VLM co-training CE loss (single forward, tail -100 padded for query tokens)."""
+        """Optional VLM co-training CE loss (single forward, tail -100 padded for query tokens).
+
+        Only positions whose shifted label is not ``-100`` are gathered before
+        ``lm_head``, so the full-vocab projection never materializes ``B x L x V``
+        logits for vision / padding / query positions (behavior is unchanged:
+        ignored positions contributed neither loss nor gradient before).
+        """
         lm_head = self._vlm_view.lm_head
         if lm_head is None:
             raise TypeError(f"{type(self.vlm_backbone).__name__} has no lm_head for VLM co-training loss.")
-        logits = lm_head(last_hidden_state)
-        eff_labels = orig_input_ids.to(device=logits.device) if labels is None else labels.to(device=logits.device)
-        if eff_labels.shape[1] < logits.shape[1]:
+        seq_len = last_hidden_state.shape[1]
+        eff_labels = orig_input_ids if labels is None else labels
+        eff_labels = eff_labels.to(device=last_hidden_state.device)
+        if eff_labels.shape[1] < seq_len:
             ignore_tail = torch.full(
-                (eff_labels.shape[0], logits.shape[1] - eff_labels.shape[1]),
+                (eff_labels.shape[0], seq_len - eff_labels.shape[1]),
                 -100,
                 dtype=eff_labels.dtype,
-                device=logits.device,
+                device=eff_labels.device,
             )
             eff_labels = torch.cat([eff_labels, ignore_tail], dim=1)
-        shift_logits = logits.float()[:, :-1, :]
         shift_labels = eff_labels[:, 1:]
-        n_tokens = (shift_labels != -100).sum()
+        loss_mask = shift_labels != -100
+        n_tokens = loss_mask.sum()
+        row_idx, col_idx = loss_mask.nonzero(as_tuple=True)
+        # Flat index into the contiguous [B * L, H] view; col_idx <= L - 2, so the
+        # never-supervised last position of each row is skipped naturally.
+        flat_indices = row_idx * seq_len + col_idx
+        selected_hidden = last_hidden_state.reshape(-1, last_hidden_state.shape[-1]).index_select(0, flat_indices)
+        logits = lm_head(selected_hidden).float()
         sum_ce = F.cross_entropy(
-            shift_logits.reshape(-1, shift_logits.shape[-1]),
-            shift_labels.reshape(-1),
-            ignore_index=-100,
+            logits,
+            shift_labels[row_idx, col_idx],
             reduction="sum",
         )
         return _global_token_mean(sum_ce, n_tokens)
@@ -538,7 +550,11 @@ class BaseVLAArchitecture(BaseArchitecture):
                     else torch.ones(hidden.shape[:2], dtype=torch.bool, device=hidden.device)
                 ),
             )
-        aux: dict = {"input_ids": mm_state.input_ids.repeat(times, 1) if times > 1 else mm_state.input_ids}
+        aux: dict = {
+            "input_ids": mm_state.input_ids.repeat(times, 1) if times > 1 else mm_state.input_ids,
+            # Pre-append ids so trailing-token connectors can verify query appending.
+            "orig_input_ids": mm_state.orig_input_ids.repeat(times, 1) if times > 1 else mm_state.orig_input_ids,
+        }
         return self.connector(backbone_out, **aux)
 
     def _compute_action_loss(

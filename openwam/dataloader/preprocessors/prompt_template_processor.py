@@ -46,7 +46,7 @@ MEMORY_TEXT = (
 EGO_STATUS_TEXT = (
     'In your coordinate system, "x-axis = longitudinal direction", '
     '"y-axis = lateral direction". Current speed: V_x = <v_x> m/s, V_y = <v_y> m/s. '
-    "<v2_navigation_speed_limit>"
+    "The speed limit on this road is currently <v2_navigation_speed_limit> m/s."
 )
 EGO_ACC_TEXT = "Your current acceleration at x, y axes are <local_trajectory_axxys> m/s^2."
 V2_PATH_TEXT = "The navigation points are <v2_navigation>."
@@ -193,7 +193,7 @@ class PromptTemplateProcessor(BasePreprocessor):
         if not cams:
             return ""
         parts = [
-            f"Your past {self._num_frames(data)} frame multi-view images with intervals of "
+            f"Your past {self._num_frames(data)} frames multi-view images with intervals of "
             f"{self.frame_interval_s:g} seconds."
         ]
         for i, cam in enumerate(cams):
