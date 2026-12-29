@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any, Dict, Optional, Type
 
 from openwam.model.video_backbone.base import VideoBackbone
+from openwam.utils.enums import GradientCheckpointingMode
 
 _VIDEO_BACKBONE_REGISTRY: Dict[str, Type[VideoBackbone]] = {}
 
@@ -93,14 +94,20 @@ def build_video_backbone(
             kw["external_encoder"] = external_encoder
         if text_dim is not None:
             kw["text_dim"] = int(text_dim)
-        return cls.from_pretrained(source, **kw)
-    if external_encoder is not None:
+        bb = cls.from_pretrained(source, **kw)
+    elif external_encoder is not None:
         if text_dim is not None:
-            return cls.from_pretrained(cfg, external_encoder=external_encoder, text_dim=int(text_dim))
-        return cls.from_pretrained(cfg, external_encoder=external_encoder)
-    if text_dim is not None:
-        return cls.from_pretrained(cfg, text_dim=int(text_dim))
-    return cls.from_pretrained(cfg)
+            bb = cls.from_pretrained(cfg, external_encoder=external_encoder, text_dim=int(text_dim))
+        else:
+            bb = cls.from_pretrained(cfg, external_encoder=external_encoder)
+    elif text_dim is not None:
+        bb = cls.from_pretrained(cfg, text_dim=int(text_dim))
+    else:
+        bb = cls.from_pretrained(cfg)
+
+    raw_gc = cfg.get("gradient_checkpointing", None) if hasattr(cfg, "get") else getattr(cfg, "gradient_checkpointing", None)
+    bb.gradient_checkpointing = GradientCheckpointingMode.from_value(raw_gc)
+    return bb
 
 
 def _register_builtins() -> None:

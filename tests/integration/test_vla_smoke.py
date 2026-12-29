@@ -341,3 +341,144 @@ def test_vla_requires_vlm_backbone_group(stub_vlm):
     del cfg["vlm_backbone"]
     with pytest.raises(ValueError, match="vlm_backbone"):
         build_architecture(_VLA_NAMES["oftp"], cfg)
+
+
+def test_vla_setup_training_configures_qwen_gradient_checkpointing(monkeypatch):
+    """VLA setup_training propagates training.use_gradient_checkpointing to real Qwen3-VL
+    without breaking auto no_grad on frozen VLM branches (AlonDyaw & OFT)."""
+    from unittest.mock import patch
+
+    from transformers import Qwen3VLConfig
+
+    from openwam.model import build_architecture
+    from openwam.model.vlm_backbone.qwen3_vl.modeling import Qwen3VLForConditionalGeneration
+    from openwam.model.vlm_backbone.qwen3_vl_backbone import Qwen3VLBackbone
+
+    cfg_vlm = Qwen3VLConfig(
+        image_token_id=4,
+        video_token_id=5,
+        vision_start_token_id=2,
+        vision_end_token_id=3,
+        text_config={
+            "hidden_size": 32,
+            "intermediate_size": 64,
+            "num_hidden_layers": 2,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
+            "head_dim": 16,
+            "vocab_size": 128,
+            "rope_scaling": {"rope_type": "default", "mrope_section": [4, 2, 2]},
+        },
+        vision_config={
+            "hidden_size": 32,
+            "intermediate_size": 64,
+            "depth": 2,
+            "num_heads": 2,
+            "out_hidden_size": 32,
+            "num_position_embeddings": 16,
+            "patch_size": 16,
+            "spatial_merge_size": 2,
+            "temporal_patch_size": 2,
+        },
+    )
+    qwen_model = Qwen3VLForConditionalGeneration(cfg_vlm).to(dtype=torch.float32)
+
+    class _FakeTok:
+        pad_token_id = 0
+        is_fast = True
+        _vocab = {"<pad>": 0, "<|traj_start|>": 6, "<|traj_end|>": 7, "🔍": 10, "<|query|>": 11}
+
+        def get_vocab(self):
+            return dict(self._vocab)
+
+        def add_special_tokens(self, *a, **kw):  # noqa: ARG002
+            return 0
+
+        def __len__(self):
+            return 128
+
+        def convert_tokens_to_ids(self, tok):
+            return self._vocab.get(tok, 0)
+
+    class _FakeProc:
+        tokenizer = _FakeTok()
+        image_token = "<|image_pad|>"
+        vision_start_token = "<|vision_start|>"
+        vision_end_token = "<|vision_end|>"
+        image_processor = SimpleNamespace(image_mean=(0.5, 0.5, 0.5), image_std=(0.5, 0.5, 0.5))
+
+    def _build_real_stub(vlm_name, **kwargs):  # noqa: ARG001
+        with (
+            patch(
+                "openwam.model.vlm_backbone.qwen3_vl_backbone.AutoConfig.from_pretrained",
+                return_value=cfg_vlm,
+            ),
+            patch(
+                "openwam.model.vlm_backbone.qwen3_vl_backbone.NativeQwen3VLForConditionalGeneration",
+                return_value=qwen_model,
+            ),
+            patch(
+                "openwam.model.vlm_backbone.qwen_vl_base_backbone.AutoProcessor.from_pretrained",
+                return_value=_FakeProc(),
+            ),
+        ):
+            return Qwen3VLBackbone(
+                checkpoint_path="/dummy",
+                dtype=torch.float32,
+                load_pretrained=False,
+                attn_implementation="sdpa",
+                gradient_checkpointing=kwargs.get("gradient_checkpointing"),
+            )
+
+    monkeypatch.setattr("openwam.model.architectures.vla.base_vla.build_vlm_backbone", _build_real_stub)
+
+    from openwam.utils.enums import GradientCheckpointingMode
+
+    arch = build_architecture(
+        "VLASystemArchitecture",
+        {
+            "framework": "vla",
+            "variant": "alondyaw",
+            "action_head": {"action_model_type": "AlonDyawLightning", "action_dim": 3, "action_horizon": 4, "state_dim": 6},
+            "vlm_backbone": {"name": "qwen3_vl_vla", "checkpoint_path": "/dummy", "gradient_checkpointing": "recompute"},
+        },
+    )
+    arch._device = torch.device("cpu")
+    arch._dtype = torch.float32
+    arch.freeze_modules(["vlm_backbone"])
+    arch.wrap_frozen_in_no_grad(None)
+
+    assert arch.vlm_backbone.gradient_checkpointing is GradientCheckpointingMode.RECOMPUTE
+    assert qwen_model.model.language_model.gradient_checkpointing is True
+
+    # Freeze + no_grad + GC together: vision stays no_grad, LLM recomputes + passes grad to trajectory_embed
+    lm_layer_calls = 0
+    orig_fwd = qwen_model.model.language_model.layers[0].forward
+
+    def _count_lm(*args, **kwargs):
+        nonlocal lm_layer_calls
+        lm_layer_calls += 1
+        return orig_fwd(*args, **kwargs)
+
+    qwen_model.model.language_model.layers[0].forward = _count_lm
+
+    from openwam.contracts.data_contract import ModelInputBatch
+
+    batch = ModelInputBatch(
+        input_ids=torch.tensor([[1, 2, 4, 4, 3, 5]], dtype=torch.long),
+        attention_mask=torch.ones(1, 6, dtype=torch.long),
+        pixel_values_by_cam={"cam": torch.rand(1, 4, 3, 32, 32)},
+        gt_trajectory_norm=torch.randn(1, 4, 3),
+        trajectory_mask=torch.ones(1, 4, dtype=torch.bool),
+        ego_current_state=torch.randn(1, 6),
+        gt_future_alon=torch.randn(1, 4, 1),
+        gt_future_dyaw=torch.randn(1, 4, 1),
+        gt_future_trajectory=torch.randn(1, 4, 2),
+        gt_future_vxvy=torch.randn(1, 4, 2),
+    )
+    out = arch.compute_loss(batch=batch)
+    assert lm_layer_calls == 1
+    out["loss"].backward()
+    assert lm_layer_calls == 2
+    assert qwen_model.model.visual.training is False
+    assert arch.trajectory_embed.grad is not None and arch.trajectory_embed.grad.abs().sum() > 0

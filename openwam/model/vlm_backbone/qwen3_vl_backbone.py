@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Union
 
 import torch
 import torch.nn as nn
@@ -12,6 +12,7 @@ from openwam.model.vlm_backbone.qwen3_vl.modeling import (
     Qwen3VLForConditionalGeneration as NativeQwen3VLForConditionalGeneration,
 )
 from openwam.model.vlm_backbone.qwen_vl_base_backbone import QwenBaseVLMBackbone
+from openwam.utils.enums import GradientCheckpointingMode
 
 
 def _apply_debug_layer_count(vlm_model, num_hidden_layers: Optional[int]) -> None:
@@ -48,6 +49,7 @@ class Qwen3VLBackbone(QwenBaseVLMBackbone):
         num_hidden_layers: Optional[int] = None,
         model_backend: str = "native",
         use_selective_recompute: bool = False,
+        gradient_checkpointing: Union[GradientCheckpointingMode, str, None] = GradientCheckpointingMode.NONE,
     ):
         if model_backend not in ("native", "hf"):
             raise ValueError(f"model_backend must be 'native' or 'hf', got {model_backend!r}")
@@ -63,6 +65,7 @@ class Qwen3VLBackbone(QwenBaseVLMBackbone):
             attn_implementation=attn_implementation,
             num_hidden_layers=num_hidden_layers,
             use_selective_recompute=use_selective_recompute,
+            gradient_checkpointing=gradient_checkpointing,
         )
 
     def _build_vlm_model(

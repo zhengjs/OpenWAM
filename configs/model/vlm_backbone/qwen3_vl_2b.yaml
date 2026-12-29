@@ -4,6 +4,8 @@ name: qwen3_vl_2b
 # qwen3_vl_vla — the knobs below select the tri prompt convention.
 checkpoint_path: /path/to/Qwen3-VL-2B-Instruct  # [Required]
 load_pretrained: true   # false = random-init (ablations / CPU smoke tests)
+use_selective_recompute: false
+gradient_checkpointing: recompute  # none | recompute | offload (openwam.utils.enums.GradientCheckpointingMode)
 prompt_style: processor_text   # processor(text=, images=) path
 add_generation_prompt: false
 max_length: 512         # processor max text length; longer inputs truncated

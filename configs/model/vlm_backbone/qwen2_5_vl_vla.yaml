@@ -2,6 +2,7 @@ name: qwen2_5_vl_vla
 checkpoint_path: /path/to/Qwen2.5-VL-3B-Instruct
 load_pretrained: true
 use_selective_recompute: false
+gradient_checkpointing: recompute  # none | recompute | offload (openwam.utils.enums.GradientCheckpointingMode)
 prompt_style: chat_messages
 add_generation_prompt: true
 max_length: null

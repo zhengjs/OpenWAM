@@ -204,7 +204,7 @@ def build_training_pipeline(cfg: DictConfig, *, skip_native_vae: bool = False):
 
     # Gradient checkpointing — the holder is not an nn.Module, so walk each
     # loaded sub-module's own tree (was ``pipe.modules()`` on the old pipeline).
-    if bool(t.use_gradient_checkpointing):
+    if bool(getattr(t, "use_gradient_checkpointing", False)):
         from openwam.model.video_backbone.wan.loader import _MODULE_SLOTS
 
         for _name in _MODULE_SLOTS:

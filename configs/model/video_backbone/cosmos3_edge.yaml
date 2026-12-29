@@ -9,6 +9,7 @@
 
 name: cosmos3_edge
 model_path: /path/to/assets/Cosmos3-Edge  # [Required] diffusers-style bundle root (transformer/ + vae/ + text_tokenizer/)
+gradient_checkpointing: recompute  # none | recompute | offload (openwam.utils.enums.GradientCheckpointingMode)
 
 # Flow-matching α-shift for the video scheduler (train + deploy single source of
 # truth). NVIDIA's resolution-keyed train shifts are {256: 3, 480: 5, 720: 10};

@@ -1260,3 +1260,68 @@ def test_tri_system_optional_gpu_smoke():
     assert torch.isfinite(vstate.hidden_states).all()
     assert torch.isfinite(action_pred).all()
     assert torch.isfinite(ustate.und_tokens).all()
+
+
+def test_tri_system_forwards_vlm_gc_config_and_setup_training(monkeypatch):
+    """TriSystem forwards vlm_backbone checkpoint kwargs and wires setup_training to VLM + MoT."""
+    from types import SimpleNamespace
+
+    from openwam.model.architectures.tri_system.joint_self_attn import TriSystemJointSelfAttnArchitecture
+
+    captured_vlm_build = {}
+
+    class _FakeVLM(nn.Module):
+        hidden_size = 20
+
+        def __init__(self):
+            super().__init__()
+            self.vlm_model = nn.Linear(20, 20)
+
+    def _fake_build_vlm(name, **kwargs):
+        captured_vlm_build["name"] = name
+        captured_vlm_build["kwargs"] = kwargs
+        return _FakeVLM()
+
+    from openwam.utils.enums import GradientCheckpointingMode
+
+    vb = _make_tiny_wan_backbone(num_layers=2, dim=32, num_heads=4, ffn_dim=64)
+    vb.gradient_checkpointing = GradientCheckpointingMode.OFFLOAD
+    vb._scheduler = SimpleNamespace(set_timesteps=lambda *a, **kw: None)
+    monkeypatch.setattr("openwam.model.architectures.tri_system.joint_self_attn.build_vlm_backbone", _fake_build_vlm)
+    monkeypatch.setattr("openwam.model.video_backbone.build_video_backbone", lambda *args, **kwargs: vb)
+
+    cfg = {
+        "video_backbone": {"name": "wan"},
+        "action_dim": 7,
+        "dim": 24,
+        "ffn_dim": 48,
+        "text_dim": 16,
+        "mot_checkpoint_mixed_attn": True,
+        "vlm_backbone": {
+            "name": "qwen3_vl_2b",
+            "checkpoint_path": "/dummy/qwen",
+            "load_pretrained": False,
+            "gradient_checkpointing": "recompute",
+            "use_selective_recompute": True,
+            "prompt_style": "processor_text",
+        },
+    }
+    arch = TriSystemJointSelfAttnArchitecture(cfg)
+    assert captured_vlm_build["name"] == "qwen3_vl_2b"
+    assert captured_vlm_build["kwargs"]["gradient_checkpointing"] == "recompute"
+    assert captured_vlm_build["kwargs"]["use_selective_recompute"] is True
+    assert captured_vlm_build["kwargs"]["prompt_style"] == "processor_text"
+
+    # prepare_inputs reads gradient_checkpointing directly from video_backbone
+    from openwam.contracts.data_contract import ModelInputBatch
+    from openwam.model.architectures.base import BaseWAMArchitecture
+
+    vb.preprocess_input_for_train_from_batch = lambda **kw: {
+        "input_latents": torch.zeros(1, 4, 2, 2, 2),
+        "seq_lens": torch.tensor([8]),
+        "context": [torch.zeros(2, 16)],
+    }
+    batch = ModelInputBatch(pixel_values=torch.zeros(1, 3, 2, 16, 16), prompt=["hello"])
+    inputs = BaseWAMArchitecture.prepare_inputs(arch, batch)
+    assert inputs["use_gradient_checkpointing"] is True
+    assert inputs["use_gradient_checkpointing_offload"] is True

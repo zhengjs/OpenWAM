@@ -10,11 +10,13 @@ registry + factory.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Union
 
 import torch
 import torch.nn as nn
 from torch import Tensor
+
+from openwam.utils.enums import GradientCheckpointingMode
 
 
 class VlmBackbone(ABC, nn.Module):
@@ -57,6 +59,12 @@ class VlmBackbone(ABC, nn.Module):
         """Match the lightweight backbone interface used by BaseWAMArchitecture."""
         self.dtype = dtype
         self.to(dtype=dtype, device=device)
+
+    def set_gradient_checkpointing(
+        self,
+        mode: Union[GradientCheckpointingMode, str] = GradientCheckpointingMode.NONE,
+    ) -> None:
+        """Configure activation gradient checkpointing (default no-op)."""
 
     #: HuggingFace VLM backbones store weights in their own directory rather
     #: than inside the architecture's main safetensors checkpoint.

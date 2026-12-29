@@ -264,10 +264,7 @@ class BaseArchitecture(ABC, nn.Module):
         self._dtype = torch.bfloat16
 
         # Forward-time training runtime flags. ``setup_training`` resolves
-        # these from the training config so ``prepare_inputs`` can read them
-        # without the trainer having to thread them through.
-        self._use_gradient_checkpointing = False
-        self._use_gradient_checkpointing_offload = False
+        # these from the training config.
         self._max_timestep_boundary = 1.0
         self._min_timestep_boundary = 0.0
 
@@ -662,8 +659,7 @@ class BaseArchitecture(ABC, nn.Module):
         of denoising specifics. This method owns every algorithm-dependent
         choice — the discrete sigma grid (:meth:`init_training_schedulers`,
         which also applies the per-stream α-shift) and the timestep sampling
-        window — plus the generic activation-checkpointing switches consumed
-        by ``prepare_inputs``.
+        window.
 
         Architectures without a denoising contract may override this with a
         no-op; the default stays safe for them because
@@ -671,13 +667,9 @@ class BaseArchitecture(ABC, nn.Module):
         scheduler.
         """
         self.init_training_schedulers(_NUM_TRAIN_TIMESTEPS)
-        
-        self._use_gradient_checkpointing=bool(_cfg_value(training_cfg, "use_gradient_checkpointing", False))
-        self._use_gradient_checkpointing_offload=bool(
-                _cfg_value(training_cfg, "use_gradient_checkpointing_offload", False)
-            )
-        self._max_timestep_boundary=float(_cfg_value(training_cfg, "max_timestep_boundary", 1.0))
-        self._min_timestep_boundary=float(_cfg_value(training_cfg, "min_timestep_boundary", 0.0))
+
+        self._max_timestep_boundary = float(_cfg_value(training_cfg, "max_timestep_boundary", 1.0))
+        self._min_timestep_boundary = float(_cfg_value(training_cfg, "min_timestep_boundary", 0.0))
 
     # --- Unified 4-method architecture contract (spec_zh.md §6.1) ---
 
@@ -1202,14 +1194,19 @@ class BaseWAMArchitecture(BaseArchitecture):
         )
 
         actions = batch.gt_trajectory_norm
+        gc_mode = getattr(video_backbone, "gradient_checkpointing", None)
+        if gc_mode is None:
+            from openwam.utils.enums import GradientCheckpointingMode
+
+            gc_mode = GradientCheckpointingMode.NONE
         inputs = {
             **preprocessed,
             "latents": None,
             "cfg_scale": 1,
             "cfg_merge": False,
             "tiled": False,
-            "use_gradient_checkpointing": self._use_gradient_checkpointing,
-            "use_gradient_checkpointing_offload": self._use_gradient_checkpointing_offload,
+            "use_gradient_checkpointing": gc_mode.is_enabled,
+            "use_gradient_checkpointing_offload": gc_mode.is_offload,
             "max_timestep_boundary": self._max_timestep_boundary,
             "min_timestep_boundary": self._min_timestep_boundary,
             "actions": actions.to(dtype=_dtype, device=_device) if actions is not None else None,

@@ -13,11 +13,13 @@ import torch.nn.functional as F
 from torch import Tensor
 from transformers import AutoProcessor
 
+from openwam.model.utils.gradient_checkpoint import _FORWARD_BY_MODE
 from openwam.model.utils.special_tokens import (
     SpecialTokenSpec,
     register_special_tokens as _register_special_tokens_impl,
 )
 from openwam.model.vlm_backbone.base import VlmBackbone
+from openwam.utils.enums import GradientCheckpointingMode
 from openwam.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -40,6 +42,7 @@ class QwenBaseVLMBackbone(VlmBackbone):
         attn_implementation: str = "sdpa",
         num_hidden_layers: Optional[int] = None,
         use_selective_recompute: bool = False,
+        gradient_checkpointing: Union[GradientCheckpointingMode, str, None] = GradientCheckpointingMode.NONE,
     ):
         super().__init__()
         if prompt_style not in ("chat_messages", "processor_text"):
@@ -85,6 +88,9 @@ class QwenBaseVLMBackbone(VlmBackbone):
 
         self._vocab_extended = False
         self.special_token_spec: Optional[SpecialTokenSpec] = None
+
+        self.gradient_checkpointing: GradientCheckpointingMode = GradientCheckpointingMode.NONE
+        self.set_gradient_checkpointing(gradient_checkpointing)
 
     def register_special_tokens(
         self,
@@ -153,6 +159,36 @@ class QwenBaseVLMBackbone(VlmBackbone):
     def set_dtype_device(self, dtype: torch.dtype, device: torch.device) -> None:
         self.dtype = dtype
         self.to(dtype=dtype, device=device)
+
+    def set_gradient_checkpointing(
+        self,
+        mode: Union[GradientCheckpointingMode, str, None] = GradientCheckpointingMode.NONE,
+    ) -> None:
+        """Enable or disable activation gradient checkpointing on ``self.vlm_model``.
+
+        Uses ``_set_gradient_checkpointing(..., use_reentrant=False)`` directly
+        when available instead of ``gradient_checkpointing_enable()``, so frozen
+        ``embed_tokens`` is not hooked to force ``requires_grad=True`` on dummy
+        non-grad branches (which would defeat ``wrap_frozen_in_no_grad``).
+        """
+        resolved = GradientCheckpointingMode.from_value(mode)
+        vlm = self.vlm_model
+        if hasattr(vlm, "_set_gradient_checkpointing"):
+            if resolved.is_enabled:
+                if not getattr(vlm, "supports_gradient_checkpointing", False):
+                    raise ValueError(f"{type(vlm).__name__} does not support gradient checkpointing.")
+                vlm._set_gradient_checkpointing(
+                    enable=True,
+                    gradient_checkpointing_func=_FORWARD_BY_MODE[resolved],
+                )
+            else:
+                vlm._set_gradient_checkpointing(enable=False)
+        elif hasattr(vlm, "gradient_checkpointing_enable") and resolved.is_enabled:
+            vlm.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        elif hasattr(vlm, "gradient_checkpointing_disable") and not resolved.is_enabled:
+            vlm.gradient_checkpointing_disable()
+
+        self.gradient_checkpointing = resolved
 
     # --- Prompt rendering ---
 

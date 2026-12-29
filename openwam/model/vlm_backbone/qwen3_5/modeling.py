@@ -1957,6 +1957,9 @@ class Qwen3_5TextModel(Qwen3_5PreTrainedModel):
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
 
+        if self.gradient_checkpointing and self.training and use_cache:
+            use_cache = False
+
         if use_cache and past_key_values is None:
             past_key_values = Qwen3_5DynamicCache(config=self.config)
 

@@ -153,6 +153,17 @@ def _build_causal_mask(
     return mask
 
 
+class Qwen3VLPreTrainedModel(PreTrainedModel):
+    """Shared base of the vendored Qwen3-VL modules (attention-dispatch flags)."""
+
+    supports_gradient_checkpointing = True
+    # Attention is dispatched through ALL_ATTENTION_FUNCTIONS (see Qwen3VLAttention),
+    # so sdpa / flash_attention_2 are both valid; transformers >= 5 defaults these
+    # flags to False and rejects `attn_implementation="sdpa"` at init without them.
+    _supports_sdpa = True
+    _supports_flash_attn = True
+
+
 class Qwen3VLVisionModel(Qwen3_5VisionModel):
     """Vision encoder reusing Qwen3_5VisionModel blocks plus DeepStack patch mergers."""
 
@@ -344,7 +355,7 @@ class Qwen3VLTextDecoderLayer(Qwen2_5_VLDecoderLayer):
         self.post_attention_layernorm = Qwen2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
 
-class Qwen3VLTextModel(PreTrainedModel):
+class Qwen3VLTextModel(Qwen3VLPreTrainedModel):
     """Language decoder stack with 3D interleaved M-RoPE and optional DeepStack injection."""
 
     config_class = Qwen3VLTextConfig
@@ -393,6 +404,8 @@ class Qwen3VLTextModel(PreTrainedModel):
             output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
         )
         use_cache = use_cache if use_cache is not None else self.config.use_cache
+        if self.gradient_checkpointing and self.training and use_cache:
+            use_cache = False
         return_dict = return_dict if return_dict is not None else True
 
         if inputs_embeds is None:
@@ -487,7 +500,7 @@ class Qwen3VLTextModel(PreTrainedModel):
         )
 
 
-class Qwen3VLModel(PreTrainedModel):
+class Qwen3VLModel(Qwen3VLPreTrainedModel):
     """Combined vision encoder, multimodal token merger, and language decoder."""
 
     config_class = Qwen3VLConfig
@@ -650,7 +663,7 @@ class Qwen3VLModel(PreTrainedModel):
         )
 
 
-class Qwen3VLForConditionalGeneration(PreTrainedModel):
+class Qwen3VLForConditionalGeneration(Qwen3VLPreTrainedModel):
     """Causal LM wrapper matching HF Qwen3VLForConditionalGeneration state dict layout."""
 
     config_class = Qwen3VLConfig

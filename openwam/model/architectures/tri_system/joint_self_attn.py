@@ -111,12 +111,21 @@ class TriSystemJointSelfAttnArchitecture(BaseWAMArchitecture):
             # passes an explicit bridge_layers list.
             cfg.setdefault("bridge_interval", 1)
 
+        vlm_kwargs = (
+            {k: v for k, v in vlm_cfg.items() if k != "name"}
+            if hasattr(vlm_cfg, "items")
+            else {}
+        )
+        vlm_kwargs["dtype"] = self.dtype
+        vlm_kwargs.setdefault("checkpoint_path", _cfg_get(vlm_cfg, "checkpoint_path"))
+        vlm_kwargs.setdefault("load_pretrained", bool(_cfg_get(vlm_cfg, "load_pretrained", True)))
+        if _cfg_get(vlm_cfg, "max_length", None) is None:
+            vlm_kwargs["max_length"] = 512
+        else:
+            vlm_kwargs["max_length"] = int(_cfg_get(vlm_cfg, "max_length"))
         self.vlm_backbone = build_vlm_backbone(
             _cfg_get(vlm_cfg, "name", "qwen3_vl_2b"),
-            checkpoint_path=_cfg_get(vlm_cfg, "checkpoint_path"),
-            dtype=self.dtype,
-            load_pretrained=bool(_cfg_get(vlm_cfg, "load_pretrained", True)),
-            max_length=int(_cfg_get(vlm_cfg, "max_length", 512)),
+            **vlm_kwargs,
         )
 
         und_cfg_dict = _cfg_get(cfg, "understanding_expert", {}) or {}
