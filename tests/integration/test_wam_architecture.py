@@ -891,58 +891,60 @@ def _make_freeze_stub_arch(**modules):
     return _Arch()
 
 
-def test_freeze_modules_disables_grad_and_wraps_forward_in_no_grad():
-    """``freeze_modules`` is the single API for freezing: it both sets
-    ``requires_grad=False`` AND wraps the named module's forward in
-    ``torch.no_grad`` so the subtree never builds a backward graph.
+def test_freeze_modules_disables_grad_and_wrap_adds_no_grad():
+    """``freeze_modules`` disables parameter ``requires_grad`` (for modules or
+    individual parameters) while ``wrap_frozen_in_no_grad`` adds ``torch.no_grad``.
 
-    This is the contract every backbone and trainer relies on — there is no
-    backbone-side freeze detection in OpenWAM.
+    Separating the two lets frozen weights pass gradients back to upstream
+    trainable params (e.g. ``trajectory_embed`` / LoRA), while ``wrap_frozen_in_no_grad``
+    explicitly or automatically drops backward graphs when no grad path exists.
     """
     from torch import nn
 
     arch = _make_freeze_stub_arch(frozen_mod=nn.Linear(3, 4), trainable_mod=nn.Linear(3, 4))
-    frozen = arch.freeze_modules(["frozen_mod"])
-    assert frozen == ["frozen_mod"]
+    arch.top_param = nn.Parameter(torch.randn(2, 3))
+    frozen = arch.freeze_modules(["frozen_mod", "trainable_mod.bias", "top_param"])
+    assert frozen == ["frozen_mod", "trainable_mod.bias", "top_param"]
 
-    # 1) Params no longer require grad
+    # 1) Module + individual parameter paths no longer require grad
     assert not any(p.requires_grad for p in arch.frozen_mod.parameters())
-    # Trainable module untouched
-    assert all(p.requires_grad for p in arch.trainable_mod.parameters())
+    assert arch.trainable_mod.weight.requires_grad is True
+    assert arch.trainable_mod.bias.requires_grad is False
+    assert arch.top_param.requires_grad is False
 
-    # 2) Forward wraps in no_grad — output does not require grad, even with grad-tracking inputs.
+    # 2) Without no_grad wrapper, frozen module still passes grad from grad-tracking input
     x = torch.randn(2, 3, requires_grad=True)
+    assert arch.frozen_mod(x).requires_grad is True
+
+    # 3) Explicit wrap_frozen_in_no_grad wraps forward in no_grad + eval mode
+    wrapped = arch.wrap_frozen_in_no_grad(["frozen_mod"])
+    assert wrapped == ["frozen_mod"]
     assert arch.frozen_mod(x).requires_grad is False
-    # Trainable module still builds graph
+    assert arch.frozen_mod.training is False
     assert arch.trainable_mod(x).requires_grad is True
 
-    # 3) Idempotent — second call doesn't double-wrap
-    arch.freeze_modules(["frozen_mod"])
+    # 4) Idempotent — second call doesn't double-wrap
+    wrapped_forward = arch.frozen_mod.forward
+    arch.wrap_frozen_in_no_grad(["frozen_mod"])
     out = arch.frozen_mod(x)
     assert out.requires_grad is False
-    assert getattr(arch.frozen_mod, "_openwam_no_grad_wrapped", False) is True
+    assert arch.frozen_mod.forward is wrapped_forward
 
 
-def test_freeze_modules_skips_unknown_paths():
-    """Freeze list may mention modules absent on the current architecture
-    (e.g. ``vlm_backbone.vlm_model`` on dual_system) — they are silently
-    skipped, so each model yaml's freeze list only needs its own components.
-    """
+def test_freeze_modules_skips_unknown_and_empty_paths():
+    """Freeze/no_grad lists silently skip missing or empty paths."""
     from torch import nn
 
     arch = _make_freeze_stub_arch(real=nn.Linear(2, 2))
-    frozen = arch.freeze_modules(["real", "vlm_backbone.vlm_model", "does.not.exist"])
+    frozen = arch.freeze_modules(["", "real", "vlm_backbone.vlm_model", "does.not.exist"])
     assert frozen == ["real"]
     assert not any(p.requires_grad for p in arch.real.parameters())
 
 
-def test_freeze_modules_wraps_all_descendants_in_no_grad():
-    """``freeze_modules`` must wrap forward on every submodule in the frozen subtree,
-    so calls that bypass the root (e.g. ``self.vlm_model.model(...)`` in
-    ``Qwen3VLBackbone.extract_features``, which skips ``vlm_model.forward`` to
-    avoid the LM head) also see ``no_grad``. Without recursive wrap, the bypass
-    silently leaves the frozen subtree grad-tracking and the activation memory
-    isn't reclaimed.
+def test_wrap_frozen_in_no_grad_covers_all_descendants():
+    """Explicit ``wrap_frozen_in_no_grad`` must wrap forward on every submodule in
+    the subtree, so calls that bypass the root (e.g. ``self.vlm_model.model(...)``)
+    also see ``no_grad``.
     """
     from torch import nn
 
@@ -965,6 +967,7 @@ def test_freeze_modules_wraps_all_descendants_in_no_grad():
 
     arch = _make_freeze_stub_arch(outer=_Outer())
     arch.freeze_modules(["outer"])
+    arch.wrap_frozen_in_no_grad(["outer"])
     x = torch.randn(2, 3, requires_grad=True)
     # Top-level call: wrapped
     assert arch.outer(x).requires_grad is False
@@ -974,30 +977,80 @@ def test_freeze_modules_wraps_all_descendants_in_no_grad():
     assert arch.outer.inner.lin(x).requires_grad is False
 
 
-def test_freeze_parent_blocks_trainable_child_grad():
-    """Document limitation: freezing a parent freezes ALL descendants.
-
-    _wrap_forward_in_no_grad is subtree-level: a trainable child registered
-    under a frozen parent will NOT receive gradients. This is by design —
-    partial-freeze (e.g. LoRA on a frozen base) requires freezing specific
-    leaves, not the parent. See base.py:75-81.
-    """
+def test_wrap_no_grad_parent_blocks_trainable_child_grad():
+    """Explicit subtree-level ``no_grad`` blocks descendants; auto mode skips them."""
     trunk = torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.Linear(8, 8))
-    # Register a trainable adapter UNDER the trunk
     trunk.adapter = torch.nn.Linear(8, 4)
 
     arch = _make_freeze_stub_arch(trunk=trunk)
-    assert any(p.requires_grad for p in arch.trunk.adapter.parameters()), "adapter should start trainable"
+    assert any(p.requires_grad for p in arch.trunk.adapter.parameters())
 
-    arch.freeze_modules(["trunk"])
-
+    arch.wrap_frozen_in_no_grad(["trunk"])
     x = torch.randn(1, 8, requires_grad=True)
     out = arch.trunk.adapter(x)
-    # Adapter under frozen parent does NOT track grad — documented limitation
-    assert not out.requires_grad, (
-        "Expected trainable child under frozen parent to NOT track grad. "
-        "This is by design; use leaf-level freeze for partial-freeze setups."
+    assert not out.requires_grad
+
+
+def test_auto_wrap_no_grad_analyzes_grad_paths_dynamically(caplog):
+    """``wrap_frozen_in_no_grad(None)`` keeps autograd alive when frozen weights sit
+    downstream of trainable params (e.g. ``trajectory_embed -> frozen LLM``) while
+    wrapping frozen branches receiving non-grad data (e.g. ``visual -> frozen ViT``).
+    """
+    import logging
+    from torch import nn
+
+    class _ProbeLinear(nn.Linear):
+        def __init__(self, in_f: int, out_f: int):
+            super().__init__(in_f, out_f)
+            self.grad_enabled_calls: list[bool] = []
+
+        def forward(self, input):
+            self.grad_enabled_calls.append(torch.is_grad_enabled())
+            return super().forward(input)
+
+    arch = _make_freeze_stub_arch(
+        vision=_ProbeLinear(4, 4),
+        llm=_ProbeLinear(4, 4),
+        head=nn.Linear(4, 2),
     )
+    arch.query = nn.Parameter(torch.randn(1, 4))
+
+    arch.freeze_modules(["vision", "llm"])
+    maximal = arch.wrap_frozen_in_no_grad(None)
+    assert set(maximal) == {"vision", "llm"}
+
+    with caplog.at_level(logging.DEBUG, logger="openwam.model.architectures.base"):
+        # Raw image (no grad) -> vision runs under torch.no_grad()
+        img = torch.randn(1, 4)
+        vis_out = arch.vision(img)
+        assert vis_out.requires_grad is False
+        assert arch.vision.training is False
+        assert arch.vision.grad_enabled_calls == [False]
+        assert "Auto no_grad [vision]: no_grad" in caplog.text
+
+        # Trainable query (requires_grad) -> frozen llm passes gradient through
+        mm = vis_out + arch.query
+        llm_out = arch.llm(mm)
+        assert llm_out.requires_grad is True
+        assert arch.llm.training is True
+        assert arch.llm.grad_enabled_calls == [True]
+        assert "Auto no_grad [llm]: grad_passthrough" in caplog.text
+
+        loss = arch.head(llm_out).sum()
+        loss.backward()
+        assert arch.query.grad is not None and arch.query.grad.abs().sum() > 0
+        assert all(p.grad is None for p in arch.llm.parameters())
+        assert all(p.grad is None for p in arch.vision.parameters())
+
+        # Freeze query too + re-analyze -> llm also runs in no_grad on raw inputs
+        caplog.clear()
+        arch.freeze_modules(["vision", "llm", "query"])
+        arch.wrap_frozen_in_no_grad(None)
+        llm_out2 = arch.llm(arch.vision(img) + arch.query)
+        assert llm_out2.requires_grad is False
+        assert arch.llm.training is False
+        assert arch.llm.grad_enabled_calls == [True, False]
+        assert "Auto no_grad [llm]: no_grad" in caplog.text
 
 
 class _GenerateStubScheduler:

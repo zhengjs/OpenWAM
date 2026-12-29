@@ -16,6 +16,9 @@ freeze:
   - video_backbone.image_encoder
   - video_backbone.video_encoder
 
+# Modules wrapped in torch.no_grad (null = auto-infer; [...] = explicit paths; [] = none).
+no_grad: null
+
 architecture:
   name: DualSystemSelfAttnArchitecture   # DualSystemSelfAttnArchitecture | DualSystemCrossAttnArchitecture | DualSystemIDMArchitecture
 

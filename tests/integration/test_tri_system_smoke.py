@@ -982,11 +982,12 @@ def test_und_mask_shape_validation():
         ub.prepare_state(vlm_hidden, vlm_attention_mask=torch.ones(2, 5, 1, dtype=torch.bool))
 
 
-def test_freeze_modules_wraps_vlm_extract_features_in_no_grad():
+def test_freeze_modules_wraps_vlm_extract_features_in_no_grad(caplog):
     """End-to-end: ``freeze_modules`` on a tri-system arch should make the VLM
     forward output non-grad-tracking — both ``requires_grad=False`` on params
     and ``forward`` wrapped in ``no_grad``, without any backbone-internal check.
     """
+    import logging
     from openwam.model.architectures.base import BaseWAMArchitecture
     from openwam.model.architectures.tri_system.joint_self_attn import TriSystemJointSelfAttnArchitecture
 
@@ -999,26 +1000,27 @@ def test_freeze_modules_wraps_vlm_extract_features_in_no_grad():
 
     frozen = arch.freeze_modules(["vlm_backbone.vlm_model"])
     assert frozen == ["vlm_backbone.vlm_model"]
+    arch.wrap_frozen_in_no_grad(None)
     assert not any(p.requires_grad for p in backbone.vlm_model.parameters())
 
     inputs = {
         "input_ids": torch.ones(1, 3, dtype=torch.long),
         "attention_mask": torch.ones(1, 3, dtype=torch.long),
     }
-    out = backbone.extract_features(inputs)
+    with caplog.at_level(logging.DEBUG, logger="openwam.model.architectures.base"):
+        out = backbone.extract_features(inputs)
     assert out.requires_grad is False, "frozen VLM forward should not build a backward graph"
+    assert arch.no_grad == ["vlm_backbone"]
+    assert backbone.vlm_model.training is False
+    assert "Auto no_grad [vlm_backbone.vlm_model]: no_grad" in caplog.text
 
 
 def test_freeze_modules_covers_qwen3vl_inner_model_bypass():
     """Production bypass-path regression: real Qwen3VLForConditionalGeneration has
     ``vlm_model.model`` as a SEPARATE inner ``Qwen3VLModel`` (not aliased to self).
     ``Qwen3VLBackbone.extract_features`` calls ``self.vlm_model.model(...)``
-    directly to skip the LM head — so ``freeze_modules(["vlm_backbone.vlm_model"])``
-    must recursively wrap the inner ``.model``'s forward in ``no_grad`` too.
-
-    Without recursive wrapping, only ``vlm_model.forward`` is wrapped; the
-    actually-called ``vlm_model.model.forward`` stays grad-tracking and the
-    activation memory we tried to save is silently never released.
+    directly to skip the LM head — so wrapping ``vlm_backbone.vlm_model``
+    must also cover the inner ``.model``'s forward in ``no_grad``.
     """
     from openwam.model.architectures.base import BaseWAMArchitecture
     from openwam.model.architectures.tri_system.joint_self_attn import TriSystemJointSelfAttnArchitecture
@@ -1030,8 +1032,10 @@ def test_freeze_modules_covers_qwen3vl_inner_model_bypass():
             super().__init__()
             self.param = nn.Parameter(torch.zeros(1))
             self._hidden = hidden_size
+            self.grad_enabled_calls: list[bool] = []
 
         def forward(self, **kwargs):
+            self.grad_enabled_calls.append(torch.is_grad_enabled())
             input_ids = kwargs["input_ids"]
             bsz, seq_len = input_ids.shape
             hidden = (
@@ -1070,10 +1074,7 @@ def test_freeze_modules_covers_qwen3vl_inner_model_bypass():
     arch.add_module("vlm_backbone", backbone)
 
     arch.freeze_modules(["vlm_backbone.vlm_model"])
-
-    # Inner .model has its own forward, distinct from .forward — verify both are wrapped.
-    assert getattr(backbone.vlm_model, "_openwam_no_grad_wrapped", False) is True
-    assert getattr(backbone.vlm_model.model, "_openwam_no_grad_wrapped", False) is True
+    arch.wrap_frozen_in_no_grad(["vlm_backbone.vlm_model"])
 
     # The production call path: extract_features → vlm_model.model(...) — bypasses vlm_model.forward.
     inputs = {
@@ -1082,6 +1083,9 @@ def test_freeze_modules_covers_qwen3vl_inner_model_bypass():
     }
     out = backbone.extract_features(inputs)
     assert out.requires_grad is False, "frozen VLM inner-model forward built a graph — recursive wrap regressed"
+    assert backbone.vlm_model.model.grad_enabled_calls == [False]
+    assert backbone.vlm_model.training is False
+    assert backbone.vlm_model.model.training is False
 
 
 def test_tri_system_freeze_modules_rejects_understanding_expert():

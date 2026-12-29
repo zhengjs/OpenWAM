@@ -653,6 +653,17 @@ class BaseVLAArchitecture(BaseArchitecture):
                 )
         return frozen
 
+    def wrap_frozen_in_no_grad(self, names: Optional[list[str]] = None) -> list[str]:
+        """Guard against explicit ``no_grad`` on VLM when ``vlm_loss_weight > 0``."""
+        if self.vlm_loss_weight > 0 and names is not None:
+            hit = [n for n in names if n == "vlm_backbone" or n.startswith("vlm_backbone.")]
+            if hit:
+                raise ValueError(
+                    f"vlm_loss_weight={self.vlm_loss_weight} requires a trainable VLM, but "
+                    f"`no_grad` includes {hit}."
+                )
+        return super().wrap_frozen_in_no_grad(names)
+
     @torch.no_grad()
     def prepare_inputs(self, batch: ModelInputBatch) -> dict:
         """Trainer bridge returning ``batch`` plus ground-truth ``actions``."""

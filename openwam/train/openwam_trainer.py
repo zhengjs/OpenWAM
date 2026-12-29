@@ -175,11 +175,17 @@ class OpenWAMTrainer:
 
         self._active_sampler = None
 
-        # --- Freeze: declared per-architecture in the model yaml (freeze:);
-        # freeze_modules silently skips paths absent on a given architecture.
-        freeze_list = list(getattr(m, "freeze", []))
+        # --- Freeze & no_grad: declared per-architecture in the model yaml;
+        # freeze_modules disables parameter updates (module or param paths),
+        # wrap_frozen_in_no_grad adds torch.no_grad (explicit list or graph-inferred).
+        freeze_list = list(getattr(m, "freeze", []) or [])
         for name in self.architecture.freeze_modules(freeze_list):
             logger.info("Frozen: %s", name)
+        if hasattr(self.architecture, "wrap_frozen_in_no_grad"):
+            no_grad_cfg = getattr(m, "no_grad", None)
+            no_grad_list = list(no_grad_cfg) if no_grad_cfg is not None else None
+            for name in self.architecture.wrap_frozen_in_no_grad(no_grad_list):
+                logger.info("No-grad: %s", name)
 
         # Hand the generic training config to the architecture: it owns every
         # algorithm-specific setup step (denoise scheduler grids, timestep

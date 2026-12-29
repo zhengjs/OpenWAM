@@ -782,3 +782,69 @@ def test_train_debug_without_horizon_runs_20_steps(monkeypatch, tmp_path):
     trainer.train()
 
     assert len(calls) == 20
+
+
+@pytest.mark.parametrize("no_grad_cfg,expected_arg", [(None, None), (["a"], ["a"]), ([], [])])
+def test_trainer_wires_freeze_and_no_grad_config(monkeypatch, no_grad_cfg, expected_arg):
+    """``OpenWAMTrainer.__init__`` wires both ``model.freeze`` and ``model.no_grad``
+    (``None`` = auto-analyze, list = explicit paths, ``[]`` = disabled)."""
+    from omegaconf import OmegaConf
+
+    from openwam.model.architectures.base import BaseArchitecture
+
+    class _StubArch(BaseArchitecture):
+        def __init__(self):
+            super().__init__(cfg=None)
+            self.a = nn.Linear(4, 4)
+            self.b = nn.Linear(4, 4)
+            self.top_param = nn.Parameter(torch.randn(1, 4))
+
+        def forward(self, *args, **kwargs):
+            raise NotImplementedError
+
+        def generate(self, *args, **kwargs):
+            raise NotImplementedError
+
+    built = _StubArch()
+    seen_calls = {}
+    orig_freeze = built.freeze_modules
+    orig_no_grad = built.wrap_frozen_in_no_grad
+
+    def _spy_freeze(names):
+        seen_calls["freeze"] = list(names)
+        return orig_freeze(names)
+
+    def _spy_no_grad(names=None):
+        seen_calls["no_grad"] = None if names is None else list(names)
+        return orig_no_grad(names)
+
+    built.freeze_modules = _spy_freeze
+    built.wrap_frozen_in_no_grad = _spy_no_grad
+
+    monkeypatch.setattr(
+        "openwam.model.resolve_architecture_config",
+        lambda m: SimpleNamespace(registry_name="Stub", params={}),
+    )
+    monkeypatch.setattr("openwam.model.build_architecture", lambda name, params: built)
+
+    cfg = OmegaConf.create({
+        "model": {"freeze": ["a", "top_param"], "no_grad": no_grad_cfg},
+        "training": {
+            "lambda_video": 1.0,
+            "lambda_action": 1.0,
+            "use_gradient_checkpointing": False,
+            "use_gradient_checkpointing_offload": False,
+            "max_timestep_boundary": 1.0,
+            "min_timestep_boundary": 0.0,
+        },
+        "project": {"seed": None},
+    })
+
+    OpenWAMTrainer(cfg, accelerator=None, dataset=None)
+    assert seen_calls == {"freeze": ["a", "top_param"], "no_grad": expected_arg}
+    assert not any(p.requires_grad for p in built.a.parameters())
+    assert built.top_param.requires_grad is False
+    assert all(p.requires_grad for p in built.b.parameters())
+
+
+@pytest.mark.parametrize("adam_foreach,expected", [(None, None), (False, False), (True, True)])

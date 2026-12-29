@@ -237,16 +237,29 @@ class TriSystemJointSelfAttnArchitecture(BaseWAMArchitecture):
             return
         logger.info("Enabled tri-system MoT compile with torch.compile kwargs=%s", kwargs)
 
-    def freeze_modules(self, names: list[str]) -> list[str]:
-        rejected = self._NEVER_FREEZE & set(names)
+    def _check_never_freeze(self, names: list[str], *, action: str) -> None:
+        rejected = {
+            n
+            for n in names
+            for k in self._NEVER_FREEZE
+            if n == k or n.startswith(f"{k}.")
+        }
         if rejected:
             raise ValueError(
-                f"tri_system: refusing to freeze {rejected}. "
+                f"tri_system: refusing to {action} {rejected}. "
                 f"These modules must stay trainable — they receive gradients "
                 f"through trimodal joint attention. To freeze the VLM backbone, "
                 f"use 'vlm_backbone.vlm_model' instead."
             )
+
+    def freeze_modules(self, names: list[str]) -> list[str]:
+        self._check_never_freeze(names, action="freeze")
         return super().freeze_modules(names)
+
+    def wrap_frozen_in_no_grad(self, names: Optional[list[str]] = None) -> list[str]:
+        if names is not None:
+            self._check_never_freeze(names, action="no_grad-wrap")
+        return super().wrap_frozen_in_no_grad(names)
 
     def set_dtype_device(self, dtype, device):
         super().set_dtype_device(dtype, device)

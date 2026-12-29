@@ -46,6 +46,10 @@ def log_parameter_counts(architecture, *, is_main: bool) -> None:
         total, trainable = _count(module)
         if total:
             extra_counts[name] = (total, trainable)
+    for name, param in architecture.named_parameters(recurse=False):
+        n_elem = param.numel()
+        if n_elem:
+            extra_counts[name] = (n_elem, n_elem if param.requires_grad else 0)
     arch_total = sum(total for total, _ in bb_counts.values()) + sum(total for total, _ in extra_counts.values())
     arch_train = sum(train for _, train in bb_counts.values()) + sum(train for _, train in extra_counts.values())
     print("=" * 60)

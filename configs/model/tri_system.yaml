@@ -16,6 +16,9 @@ freeze:
   - video_backbone.video_encoder
   - vlm_backbone.vlm_model
 
+# Modules wrapped in torch.no_grad (null = auto-infer; [...] = explicit paths; [] = none).
+no_grad: null
+
 # understanding_expert stays under `architecture:` (trainable expert forwarded via
 # the architecture block); vlm_backbone is a top-level group like video_backbone.
 architecture:

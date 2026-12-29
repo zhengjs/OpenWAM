@@ -170,3 +170,59 @@ def test_default_returns_flat_list_when_no_overrides():
     # frozen: not surfaced
     assert id(arch.video_backbone._pipe.text_encoder.weight) not in surfaced
     assert id(arch.video_backbone._pipe.vae.weight) not in surfaced
+
+
+def test_top_level_bare_parameter_reaches_optimizer_and_counts(capsys):
+    """Top-level ``nn.Parameter`` on the architecture (e.g. ``trajectory_embed``)
+    must be surfaced by ``BaseArchitecture.get_trainable_modules``, routed to base LR
+    by ``build_trainable_parameters``, moved by ``set_dtype_device``, and counted
+    by ``log_parameter_counts``.
+    """
+    from openwam.model.architectures.base import BaseArchitecture
+    from openwam.train.utils.optimizer_groups import build_trainable_parameters
+    from openwam.train.utils.training_utils import log_parameter_counts
+
+    class _StubVLM(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lin = torch.nn.Linear(4, 4)
+
+        def set_dtype_device(self, dtype, device):
+            self.to(dtype=dtype, device=device)
+
+    class _StubArch(BaseArchitecture):
+        def __init__(self):
+            super().__init__(cfg=None)
+            self.vlm_backbone = _StubVLM()
+            self.action_backbone = _FakeActionBackbone()
+            self.trajectory_embed = torch.nn.Parameter(torch.randn(1, 3, 4))
+
+        def forward(self, *args, **kwargs):
+            raise NotImplementedError
+
+        def generate(self, *args, **kwargs):
+            raise NotImplementedError
+
+    arch = _StubArch()
+    arch.set_dtype_device(torch.bfloat16, torch.device("cpu"))
+    assert arch.trajectory_embed.dtype == torch.bfloat16
+
+    arch.freeze_modules(["vlm_backbone"])
+    trainer = _FakeTrainer()
+    trainer.architecture = arch
+
+    groups = build_trainable_parameters(trainer, action_lr=1e-4)
+    action_ids = {id(p) for g in groups if g.get("lr") == 1e-4 for p in g["params"]}
+    base_ids = {id(p) for g in groups if "lr" not in g for p in g["params"]}
+    assert id(arch.action_backbone.proj.weight) in action_ids
+    assert id(arch.trajectory_embed) in base_ids
+
+    log_parameter_counts(arch, is_main=True)
+    captured = capsys.readouterr().out
+    assert "trajectory_embed" in captured
+
+    # Freezing the bare parameter excludes it from optimizer groups.
+    arch.freeze_modules(["vlm_backbone", "trajectory_embed"])
+    groups2 = build_trainable_parameters(trainer, action_lr=1e-4)
+    all_ids2 = {id(p) for g in groups2 for p in g["params"]}
+    assert id(arch.trajectory_embed) not in all_ids2

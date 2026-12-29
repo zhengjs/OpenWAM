@@ -29,11 +29,12 @@ extend :class:`BaseArchitecture` with a VLM-conditioned action-prediction
 contract instead.
 """
 
+import dataclasses
 import functools
-import logging
 import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional, Tuple, Union
 
 import numpy as np
@@ -43,13 +44,46 @@ from torch import Tensor, nn
 from openwam.contracts.data_contract import ModelInputBatch
 from openwam.contracts.model_contract import ConnectorOutput, SystemOutput
 from openwam.model.compile_options import compile_enabled
+from openwam.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+_NO_GRAD_STATE_ATTR = "_no_grad_state"
+
+
+def _has_grad_tensor(obj: Any) -> bool:
+    """Return True if *obj* contains any tensor with ``requires_grad=True``."""
+    if isinstance(obj, torch.Tensor):
+        return obj.requires_grad
+    if isinstance(obj, (tuple, list)):
+        return any(_has_grad_tensor(item) for item in obj)
+    if isinstance(obj, dict):
+        return any(_has_grad_tensor(val) for val in obj.values())
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return any(_has_grad_tensor(getattr(obj, f.name)) for f in dataclasses.fields(obj))
+    if isinstance(obj, SimpleNamespace):
+        return any(_has_grad_tensor(val) for val in vars(obj).values())
+    return False
+
+
+def _set_subtree_training(module: nn.Module, mode: bool) -> None:
+    """Toggle ``training`` over *module*'s deduplicated subtree, preserving explicit no_grad."""
+    for sub in module.modules():
+        state = getattr(sub, _NO_GRAD_STATE_ATTR, None)
+        if state is not None and state[0] == "explicit":
+            continue
+        sub.training = mode
 
 
 def _wrap_single_forward(module: nn.Module) -> None:
-    """Wrap a single module's ``forward`` in ``torch.no_grad``. Idempotent."""
-    if getattr(module, "_openwam_no_grad_wrapped", False):
-        return
-    original_forward = module.forward
+    """Wrap a single module's ``forward`` unconditionally in ``torch.no_grad``. Idempotent."""
+    state = getattr(module, _NO_GRAD_STATE_ATTR, None)
+    if state is not None:
+        if state[0] == "explicit":
+            return
+        original_forward = state[1]
+    else:
+        original_forward = module.forward
 
     @functools.wraps(original_forward)
     def wrapped(*args, **kwargs):
@@ -57,7 +91,10 @@ def _wrap_single_forward(module: nn.Module) -> None:
             return original_forward(*args, **kwargs)
 
     module.forward = wrapped
-    module._openwam_no_grad_wrapped = True
+    setattr(module, _NO_GRAD_STATE_ATTR, ("explicit", original_forward))
+    # Mutate .training directly (via modules() walk in _wrap_forward_in_no_grad)
+    # instead of .eval() to avoid infinite recursion on self-referential HF aliases.
+    module.training = False
 
 
 def _wrap_forward_in_no_grad(module: nn.Module) -> None:
@@ -72,28 +109,58 @@ def _wrap_forward_in_no_grad(module: nn.Module) -> None:
     subtree is in ``no_grad``.
 
     Idempotent — a marker attribute on each module prevents double-wrapping if
-    ``freeze_modules`` runs more than once. ``nn.Module.modules()`` deduplicates
-    via its internal memo, so cyclic registrations (e.g. test fakes with
-    ``self.model = self``) are visited once.
-
-    Safe to apply to any module: if the caller already wraps the call in a
-    ``no_grad`` context (e.g. ``prepare_inputs``), the inner ``no_grad`` is a
-    no-op; if the caller is inside a grad-tracking forward (the tri_system VLM
-    case this actually saves memory in), it short-circuits activation saving.
-
-    **Subtree-level semantic, not per-parameter**: a trainable child under a frozen
-    parent will NOT receive gradients, because every descendant ``forward`` is
-    wrapped in ``no_grad``. For partial-freeze setups (e.g. LoRA on a frozen base,
-    or training only the LM head of an otherwise frozen VLM), do NOT pass the
-    parent's dotted path to ``freeze_modules``; pass the specific leaves you want
-    frozen instead. The current freeze list in ``configs/model/*.yaml``
-    only names complete subtrees, so this limitation does not bite today.
+    called more than once. ``nn.Module.modules()`` deduplicates via its internal
+    memo, so cyclic registrations (e.g. test fakes with ``self.model = self``)
+    are visited once.
     """
     for sub in module.modules():
         _wrap_single_forward(sub)
 
 
-logger = logging.getLogger(__name__)
+def _wrap_auto_no_grad_single(owner: nn.Module, name: str, module: nn.Module) -> None:
+    """Wrap a frozen module with a runtime input-grad guard for ``no_grad``.
+
+    For a module whose own + descendant parameters all have
+    ``requires_grad=False``, running under ``torch.no_grad()`` is mathematically
+    equivalent whenever none of its tensor inputs require grad. If a grad-
+    requiring tensor enters (e.g., trainable ``trajectory_embed`` passing through
+    a frozen LLM), autograd stays enabled so gradients still flow upstream while
+    truly disconnected branches (e.g., frozen vision towers) still drop all
+    intermediate activations from step 1.
+    """
+    if getattr(module, _NO_GRAD_STATE_ATTR, None) is not None:
+        return
+
+    original_forward = module.forward
+    auto_eval_applied = False
+    last_mode: Optional[str] = None
+
+    @functools.wraps(original_forward)
+    def wrapped(*args, **kwargs):
+        nonlocal auto_eval_applied, last_mode
+        if not torch.is_grad_enabled():
+            return original_forward(*args, **kwargs)
+
+        passthrough = _has_grad_tensor(args) or _has_grad_tensor(kwargs)
+        mode = "grad_passthrough" if passthrough else "no_grad"
+        if last_mode != mode:
+            logger.debug("Auto no_grad [%s]: %s", name, mode)
+            last_mode = mode
+
+        if passthrough:
+            if auto_eval_applied:
+                _set_subtree_training(module, owner.training)
+                auto_eval_applied = False
+            return original_forward(*args, **kwargs)
+
+        if not auto_eval_applied or module.training:
+            _set_subtree_training(module, False)
+            auto_eval_applied = True
+        with torch.no_grad():
+            return original_forward(*args, **kwargs)
+
+    module.forward = wrapped
+    setattr(module, _NO_GRAD_STATE_ATTR, ("auto", original_forward))
 
 # Discrete denoising grid size for the training-time sigma buffer. Owned by
 # the architecture: the trainer must not carry denoising constants.
@@ -209,6 +276,11 @@ class BaseArchitecture(ABC, nn.Module):
         # to normalize raw robot state into the model's training space.
         self.normalizer = None
 
+        # Freeze / no_grad tracking state populated by ``freeze_modules`` and
+        # ``wrap_frozen_in_no_grad``.
+        self.frozen: list[str] = []
+        self.no_grad: list[str] = []
+
     @staticmethod
     def _cfg_get(cfg, key, default=None):
         if cfg is None:
@@ -216,6 +288,16 @@ class BaseArchitecture(ABC, nn.Module):
         if isinstance(cfg, dict):
             return cfg.get(key, default)
         return getattr(cfg, key, default)
+
+    def train(self, mode: bool = True):
+        """Toggle training mode while keeping explicit ``no_grad`` subtrees in eval mode."""
+        super().train(mode)
+        if mode:
+            for sub in self.modules():
+                state = getattr(sub, _NO_GRAD_STATE_ATTR, None)
+                if state is not None and state[0] == "explicit":
+                    sub.training = False
+        return self
 
     # --- Backbone composition ---
 
@@ -251,14 +333,26 @@ class BaseArchitecture(ABC, nn.Module):
         return self._dtype
 
     def set_dtype_device(self, dtype: torch.dtype, device: torch.device) -> None:
-        """Dispatch to each backbone — they own their own dtype/device handling."""
+        """Dispatch to each backbone and move architecture-owned modules/params."""
         self._dtype = dtype
         self._device = device
-        proprio_encoder = getattr(self, "proprio_encoder", None)
-        if proprio_encoder is not None:
-            proprio_encoder.to(dtype=dtype, device=device)
-        for bb in self.backbones.values():
-            bb.set_dtype_device(dtype, device)
+        backbones = self.backbones
+        backbone_ids = {id(bb) for bb in backbones.values()}
+        for name, child in self.named_children():
+            if name in backbones or id(child) in backbone_ids:
+                continue
+            child.to(dtype=dtype, device=device)
+        for _, param in self.named_parameters(recurse=False):
+            target_dtype = dtype if param.is_floating_point() else param.dtype
+            param.data = param.data.to(device=device, dtype=target_dtype)
+        for _, buf in self.named_buffers(recurse=False):
+            target_dtype = dtype if buf.is_floating_point() else buf.dtype
+            buf.data = buf.data.to(device=device, dtype=target_dtype)
+        for bb in backbones.values():
+            if hasattr(bb, "set_dtype_device"):
+                bb.set_dtype_device(dtype, device)
+            else:
+                bb.to(dtype=dtype, device=device)
 
     # --- Normalizer (deployment) ---
 
@@ -389,60 +483,138 @@ class BaseArchitecture(ABC, nn.Module):
             bb.scheduler.set_timesteps(num_timesteps, **kwargs)
 
     def freeze_modules(self, names: list[str]) -> list[str]:
-        """Freeze named sub-modules by dotted path. Returns actually frozen names.
+        """Freeze named modules or parameters by dotted path (``requires_grad=False``).
 
-        Single-point freeze API. Two effects per frozen submodule:
-
-        1. ``module.requires_grad_(False)`` — optimizer cannot update its params.
-        2. ``module.forward`` is wrapped in ``torch.no_grad`` so the frozen
-           subtree never saves activations for backward. This is the full
-           semantic of "freeze" — neither the trainer nor any backbone needs to
-           inspect freeze status separately.
-
-        For text_encoder / vae, which are already called under the
-        ``@torch.no_grad()`` ``prepare_inputs`` decorator, the wrapper is a
-        no-op (nested ``no_grad``). For modules called inside the training
-        forward graph (e.g. tri_system's frozen Qwen3-VL backbone), the
-        wrapper is what actually saves activation memory.
-
-        Uses ``nn.Module.get_submodule()`` so dotted paths like
-        ``video_backbone.text_encoder`` work naturally; unknown names
-        are silently skipped, so a freeze list mentioning modules absent on a
-        given architecture (e.g. ``vlm_backbone.vlm_model`` on dual_system)
-        is harmless.
+        Supports any module path (via ``get_submodule``) or parameter path
+        (via ``get_parameter``); missing/empty paths are silently skipped.
+        Does NOT wrap ``forward`` in ``torch.no_grad`` by itself — use
+        :meth:`wrap_frozen_in_no_grad` so frozen weights can still pass
+        gradients through to upstream trainable inputs when needed.
         """
-        frozen = []
+        frozen: list[str] = []
         for name in names:
+            if not name:
+                continue
             try:
                 module = self.get_submodule(name)
             except (AttributeError, KeyError):
                 module = None
-            if module is not None:
+            if isinstance(module, nn.Module):
                 module.requires_grad_(False)
-                # Set eval mode on the frozen subtree. Use modules() instead
-                # of .eval() to avoid infinite recursion when a submodule has
-                # self-referential aliases (e.g. HF model.model = self).
-                for sub in module.modules():
-                    sub.training = False
-                _wrap_forward_in_no_grad(module)
                 frozen.append(name)
+                continue
+
+            try:
+                param = self.get_parameter(name)
+            except (AttributeError, KeyError):
+                param = None
+            if isinstance(param, nn.Parameter):
+                param.requires_grad_(False)
+                frozen.append(name)
+
+        self.frozen = frozen
         return frozen
 
-    def get_trainable_modules(self, freeze_list: list[str] = ()) -> dict[str, nn.Module]:
-        """Return top-level trainable sub-modules.
+    def wrap_frozen_in_no_grad(self, names: Optional[list[str]] = None) -> list[str]:
+        """Wrap frozen subtrees in ``torch.no_grad`` to release activation memory.
 
-        Walks ``self.named_children()`` and returns modules that have at
-        least one parameter with ``requires_grad=True``, excluding those
-        in *freeze_list*. Used by ``optimizer_groups.build_trainable_parameters``
-        to source the param groups for the optimizer.
+        Two modes:
+        - ``names`` is a list of dotted module paths: unconditionally wrap those
+          subtrees via ``_wrap_forward_in_no_grad`` (and mark ``requires_grad=False``
+          + eval mode). Missing paths are skipped. Passing ``[]`` wraps nothing.
+        - ``names is None``: analyze the module tree and guard every non-container
+          module whose own + descendant parameters all have ``requires_grad=False``.
+          At runtime, each guarded module inspects its tensor inputs: if none
+          require grad it runs under ``torch.no_grad()`` (saving activations from
+          step 1), whereas if a grad-requiring tensor enters (e.g. trainable
+          ``trajectory_embed`` entering a frozen LLM) autograd stays enabled so
+          gradients pass through cleanly.
         """
-        result = {}
+        # Restore previous auto wrappers so calling wrap_frozen_in_no_grad(...)
+        # after dynamic modifications (e.g. LoRA injection) cleanly re-evaluates
+        # which subtrees are all-frozen.
+        for sub in self.modules():
+            state = getattr(sub, _NO_GRAD_STATE_ATTR, None)
+            if state is not None and state[0] == "auto":
+                sub.forward = state[1]
+                delattr(sub, _NO_GRAD_STATE_ATTR)
+                _set_subtree_training(sub, self.training)
+
+        if names is not None:
+            no_grad: list[str] = []
+            for name in names:
+                if not name:
+                    continue
+                try:
+                    module = self.get_submodule(name)
+                except (AttributeError, KeyError):
+                    module = None
+                if isinstance(module, nn.Module):
+                    module.requires_grad_(False)
+                    _wrap_forward_in_no_grad(module)
+                    no_grad.append(name)
+            self.no_grad = no_grad
+            return no_grad
+
+        _CONTAINERS = (nn.ModuleList, nn.ModuleDict, nn.ParameterList, nn.ParameterDict)
+        all_frozen_modules: dict[str, nn.Module] = {}
+        for mod_name, mod in self.named_modules():
+            if not mod_name or isinstance(mod, _CONTAINERS):
+                continue
+            state = getattr(mod, _NO_GRAD_STATE_ATTR, None)
+            if state is not None and state[0] == "explicit":
+                continue
+            has_param = False
+            has_trainable = False
+            for p in mod.parameters():
+                has_param = True
+                if p.requires_grad:
+                    has_trainable = True
+                    break
+            if has_param and not has_trainable:
+                all_frozen_modules[mod_name] = mod
+
+        for mod_name, mod in all_frozen_modules.items():
+            _wrap_auto_no_grad_single(self, mod_name, mod)
+
+        # Report maximal frozen roots so logs/state stay concise instead of listing
+        # hundreds of leaf layers.
+        maximal = [
+            mod_name
+            for mod_name in all_frozen_modules
+            if not any(
+                mod_name.startswith(f"{parent}.")
+                for parent in all_frozen_modules
+                if parent != mod_name
+            )
+        ]
+        self.no_grad = maximal
+        return maximal
+
+    def get_trainable_modules(
+        self, freeze_list: list[str] = ()
+    ) -> dict[str, Union[nn.Module, nn.Parameter]]:
+        """Return top-level trainable sub-modules and direct top-level parameters.
+
+        Walks ``self.named_children()`` plus direct parameters on ``self``
+        (``self.named_parameters(recurse=False)``), returning entries with
+        ``requires_grad=True`` and excluding names in *freeze_list*.
+        Used by ``optimizer_groups.build_trainable_parameters`` to source
+        optimizer param groups while preserving per-module LR routing.
+        """
+        result: dict[str, Union[nn.Module, nn.Parameter]] = {}
         freeze_set = set(freeze_list)
-        for name, mod in self.named_children():
+        for name, module in self.named_children():
             if name in freeze_set:
                 continue
-            if any(p.requires_grad for p in mod.parameters()):
-                result[name] = mod
+            if any(p.requires_grad for p in module.parameters()):
+                result[name] = module
+
+        for name, param in self.named_parameters(recurse=False):
+            if name in freeze_set:
+                continue
+            if param.requires_grad:
+                result[name] = param
         return result
 
     def move_frozen_to_device(self, device: torch.device, names: tuple[str, ...] = ("text_encoder", "vae")) -> None:

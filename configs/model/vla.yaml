@@ -15,6 +15,10 @@ defaults:
 freeze:
   - vlm_backbone
 
+# Modules wrapped in torch.no_grad (null = auto-infer from frozen subtrees / input-grad
+# dependency; [...] = explicit module paths; [] = disable no_grad wrapping).
+no_grad: null
+
 architecture:
   name: VLASystemArchitecture
   variant: oftp             # oftp | pi | groot | alondyaw — preset selector passed to VLASystemArchitecture

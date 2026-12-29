@@ -2,32 +2,40 @@
 
 from __future__ import annotations
 
+import torch
+
 
 def build_trainable_parameters(model, *, action_lr=None, video_lr=None):
     """Bucket every trainable top-level param by owner, then build optimizer groups:
 
     - ``video_backbone`` → optional ``video_lr``
     - ``action_backbone`` → optional ``action_lr``
-    - every other trainable top-level module (tri_system's ``vlm_backbone`` /
-      ``understanding_expert`` / …) → the optimizer base ``learning_rate``, never a
-      per-group override.
+    - every other trainable top-level module or direct architecture parameter
+      (tri_system's ``vlm_backbone`` / ``understanding_expert``, VLA's
+      ``trajectory_embed`` / ``connector``, …) → the optimizer base
+      ``learning_rate``, never a per-group override.
 
-    Source of truth: ``BaseWAMArchitecture.get_trainable_modules()`` (top-level
-    children that hold at least one ``requires_grad`` param). Only ``requires_grad``
-    params are collected, so the model yaml ``freeze:`` list — which flips
-    ``requires_grad`` — is the single gate for trainability; frozen params never
-    reach the optimizer. With no per-group LR override, returns a flat param list;
-    otherwise returns groups.
+    Source of truth: ``BaseArchitecture.get_trainable_modules()`` (top-level
+    children and direct ``nn.Parameter``s that hold ``requires_grad=True``).
+    Only ``requires_grad`` params are collected, so the model yaml ``freeze:``
+    list — which flips ``requires_grad`` — is the single gate for trainability;
+    frozen params never reach the optimizer. With no per-group LR override,
+    returns a flat param list; otherwise returns groups.
     """
     action_params, video_params, other_params = [], [], []
-    for mod_name, mod in model.architecture.get_trainable_modules().items():
-        if mod_name == "video_backbone":
+    for name, item in model.architecture.get_trainable_modules().items():
+        if name == "video_backbone":
             bucket = video_params
-        elif mod_name == "action_backbone":
+        elif name == "action_backbone":
             bucket = action_params
         else:
             bucket = other_params
-        bucket.extend(param for param in mod.parameters() if param.requires_grad)
+
+        if isinstance(item, torch.nn.Parameter):
+            if item.requires_grad:
+                bucket.append(item)
+        else:
+            bucket.extend(param for param in item.parameters() if param.requires_grad)
 
     if action_lr is None and video_lr is None:
         return action_params + video_params + other_params
