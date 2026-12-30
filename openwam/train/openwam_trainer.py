@@ -21,6 +21,7 @@ Usage:
     trainer.train()
 """
 
+import contextlib
 import functools
 import math
 import time as _time
@@ -281,6 +282,12 @@ class OpenWAMTrainer:
 
         output_path, resume_state_dir = self.setup_output_dir(debug, resume_path)
         optimizer, dataloader, scheduler = self.prepare_accelerate(optimizer, dataloader, scheduler)
+        # Pretrained HF/video backbones (from_pretrained / .eval()) start with
+        # training=False; ensure trainable modules enter train mode before the loop
+        # so gradient checkpointing (self.gradient_checkpointing and self.training)
+        # and dropout run. BaseArchitecture.train() keeps explicit no_grad in eval.
+        if hasattr(self.architecture, "train"):
+            self.architecture.train()
 
         if self._run_seed is not None:
             from openwam.dataloader.dataset.iter_mixture_dataset import IterMixtureDataset
@@ -359,7 +366,8 @@ class OpenWAMTrainer:
                 torch.manual_seed(step_seed)
                 if torch.cuda.is_available():
                     torch.cuda.manual_seed_all(step_seed)
-            with self.accelerator.accumulate(self.architecture):
+            autocast_ctx = self.accelerator.autocast() if self._plain_mixed_precision() else contextlib.nullcontext()
+            with self.accelerator.accumulate(self.architecture), autocast_ctx:
                 losses = self.compute_loss(batch)
                 loss = losses["total"]
                 self.accelerator.backward(loss)
@@ -532,7 +540,9 @@ class OpenWAMTrainer:
             video_lr=float(t.video_lr) if getattr(t, "video_lr", None) else None,
         )
         betas = tuple(getattr(t, "adam_betas", [0.9, 0.95]))
-        return torch.optim.AdamW(params, lr=float(t.learning_rate), weight_decay=float(t.weight_decay), betas=betas)
+        foreach = getattr(t, "adam_foreach", None)
+        extra = {"foreach": bool(foreach)} if foreach is not None else {}
+        return torch.optim.AdamW(params, lr=float(t.learning_rate), weight_decay=float(t.weight_decay), betas=betas, **extra)
 
     # (4) Called by train() — build the training DataLoader (seeded generator when reproducible).
     def build_dataloader(self, batch_size: int) -> torch.utils.data.DataLoader:
@@ -657,6 +667,20 @@ class OpenWAMTrainer:
         return output_path, None
 
     # (7) Called by train() — wrap architecture/optimizer/dataloader with the DeepSpeed Accelerator.
+    def _plain_mixed_precision(self) -> str | None:
+        """Accelerate mixed-precision mode under a plain (non-DeepSpeed) Accelerator, else ``None``.
+
+        Plain Accelerator (direct single-process launch): bf16/fp16 mixed precision
+        carries no fp32 master weights, so a trainable param updated in bf16 rounds an
+        Adam step (~lr) below half a bf16 ULP away (norm gains at 1.0 never move at
+        lr 1e-4). DeepSpeed keeps its own fp32 master copies and is not affected.
+        """
+        state = getattr(self.accelerator, "state", None)
+        if getattr(state, "deepspeed_plugin", None) is not None:
+            return None
+        mode = getattr(self.accelerator, "mixed_precision", "no")
+        return mode if mode and mode != "no" else None
+
     def prepare_accelerate(self, optimizer, dataloader, scheduler):
         """Wrap architecture/optimizer/dataloader with the DeepSpeed Accelerator."""
         prepare_args = [self.architecture, optimizer, dataloader]
@@ -681,6 +705,17 @@ class OpenWAMTrainer:
         target_dtype = torch.float32 if self.accelerator.device.type == "cpu" else arch.dtype
         arch.set_dtype_device(target_dtype, self.accelerator.device)
         arch.move_frozen_to_device(self.accelerator.device)
+        # Trainable params stay in fp32 under plain-Accelerator mixed precision and
+        # autocast runs the matmuls in bf16 (see _plain_mixed_precision / training_step),
+        # unless training.plain_fp32_params is explicitly disabled (e.g. >1B co-training on 16 GB).
+        mixed_precision = self._plain_mixed_precision()
+        t_cfg = getattr(getattr(self, "cfg", None), "training", None)
+        plain_fp32 = bool(getattr(t_cfg, "plain_fp32_params", True))
+        if mixed_precision and plain_fp32:
+            for p in arch.parameters():
+                if p.requires_grad:
+                    p.data = p.data.float()
+            logger.info("Trainable params kept in fp32 under %s autocast (no DeepSpeed master weights)", mixed_precision)
         logger.info(
             "architecture wrapped (%s), device=%s",
             type(self.architecture).__name__,
@@ -787,25 +822,34 @@ class OpenWAMTrainer:
             }
             for name, key in labels:
                 log_dict[f"train/loss_{name}"] = metrics[key]
-            wandb_run.log(log_dict, step=global_step)
+            log_visualizer.log(log_dict, step=global_step)
+
+        # Loss line to the run log: every step in debug mode, otherwise every
+        # ``training.log_steps`` steps (0/null disables) on the main rank only.
+        is_main = self.accelerator is None or self.accelerator.is_main_process
+        training_cfg = getattr(getattr(self, "cfg", None), "training", None)
+        log_steps = int(getattr(training_cfg, "log_steps", 0) or 0)
+        periodic = log_steps > 0 and global_step % log_steps == 0
+        if (debug or periodic) and is_main:
+            loss_parts = " ".join(f"{name}={metrics[key]:.6f}" for name, key in labels)
+            prefix = "[debug]" if debug else ""
+            msg = (
+                f"{prefix}[step {global_step:04d} opt {opt_step:04d}] "
+                f"loss={loss_total:.6f} video={loss_video:.6f} {loss_parts} "
+                f"grad_norm={grad_norm:.6f} lr={lr:.3e} epoch={epoch} "
+                f"steps_per_sec={steps_per_sec:.3f}"
+            )
+            logger.info(msg)
+            if debug:
+                if pbar is not None:
+                    pbar.write(msg)
+                else:
+                    print(msg, flush=True)
 
         if not debug:
             return
-        is_main = self.accelerator is None or self.accelerator.is_main_process
         if not is_main:
             return
-        loss_parts = " ".join(f"{name}={metrics[key]:.6f}" for name, key in labels)
-        msg = (
-            f"[debug][step {global_step:04d} opt {opt_step:04d}] "
-            f"loss={loss_total:.6f} video={loss_video:.6f} {loss_parts} "
-            f"grad_norm={grad_norm:.6f} lr={lr:.3e} epoch={epoch} "
-            f"steps_per_sec={steps_per_sec:.3f}"
-        )
-        logger.info(msg)
-        if pbar is not None:
-            pbar.write(msg)
-        else:
-            print(msg, flush=True)
 
         if output_path:
             write_debug_loss_row(

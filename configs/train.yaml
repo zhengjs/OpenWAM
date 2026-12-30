@@ -19,6 +19,7 @@ training:
   # --- Optimizer ---
   learning_rate: 1e-4             # Base learning rate for AdamW
   adam_betas: [0.9, 0.95]         # AdamW (beta1, beta2)
+  adam_foreach: null              # null = PyTorch default; false avoids multi-tensor AdamW scratch peak (~2 GB) on tight GPUs
   weight_decay: 0.01              # AdamW weight decay
   max_grad_norm: 1.0              # Gradient clipping max norm
 
@@ -39,12 +40,10 @@ training:
 
   # --- DeepSpeed / precision ---
   mixed_precision: bf16           # bf16 / fp16 / no — training + deploy compute dtype
+  plain_fp32_params: true         # Under non-DeepSpeed mixed_precision: cast trainable params to fp32 (false = stay in native bf16 to fit >1B co-training on 16 GB GPU)
   zero_stage: 2                   # DeepSpeed ZeRO stage: 1 or 2 (CLI override: training.zero_stage=1)
 
   # --- Memory optimization ---
-  use_gradient_checkpointing: true       # Recompute activations in backward instead of storing them: saves memory
-                                         # costs ~1 extra forward (standard term; cf. PyTorch/HF)
-  use_gradient_checkpointing_offload: false  # Offload checkpointed activations to CPU
   initialize_model_on_cpu: false         # Load model on CPU, let DeepSpeed move to GPU
   offload_optimizer_device: none         # DeepSpeed ZeRO optimizer-state offload: none / cpu
 

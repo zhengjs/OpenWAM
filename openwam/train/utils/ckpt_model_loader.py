@@ -59,6 +59,7 @@ def _resolve_ckpt_source(source: str) -> tuple[str, str | None]:
 # topology no safetensors file matches. Value is the CLI hint for the fix.
 _ARCH_IDENTITY_KEYS = (
     ("video_backbone.name", "model/video_backbone=<ckpt value>"),
+    ("vlm_backbone.name", "model/vlm_backbone=<ckpt value>"),
     ("architecture.framework", "model=<ckpt value>"),
 )
 
@@ -267,14 +268,35 @@ def build_architecture_from_ckpt_dir(ckpt_dir: str, *, weights_required: bool, o
     # from, not from ckpt_cfg directly — otherwise a live override of a
     # video_backbone key (shift_video, from_scratch, ...) would reach the
     # architecture but not the backbone build that reads it back off ``_source``.
-    vb_params["_source"] = OmegaConf.to_container(model_cfg.video_backbone, resolve=True)
-    vb_params["_ckpt_dir"] = ckpt_dir
+    # VLA architectures have no ``video_backbone`` section (their pretrained
+    # weights live under ``vlm_backbone``), so only a video-capable build gets
+    # the ``_source`` / ``_ckpt_dir`` build hints.
+    vb_source = OmegaConf.select(model_cfg, "video_backbone", default=None)
+    if vb_source is not None:
+        vb_params["_source"] = OmegaConf.to_container(vb_source, resolve=True)
+        vb_params["_ckpt_dir"] = ckpt_dir
     # Finetune loads safetensors a few lines below, so a backbone may leave an
     # empty shell for that load to fill. Resume must not: `load_state` runs only
     # after `accelerator.prepare`, and `set_dtype_device` (openwam_trainer.py:126)
     # touches the module first — on a meta shell that raises "Cannot copy out of
     # meta tensor". Backbones without a shell path ignore the key.
     vb_params["_materialize_weights"] = not weights_required
+
+    # Self-contained VLM config/tokenizer assets: <ckpt_dir>/vlm_backbone holds
+    # lightweight config.json + processor/tokenizer (no weights); all VLM
+    # weights live in the unified safetensors and are loaded by
+    # architecture.load_checkpoint(weights) or accelerator.load_state().
+    vlm_dir = os.path.join(ckpt_dir, "vlm_backbone")
+    if "vlm_backbone" in params and os.path.isdir(vlm_dir):
+        vlm_cfg = params.get("vlm_backbone") or {}
+        if not isinstance(vlm_cfg, dict):
+            vlm_cfg = OmegaConf.to_container(vlm_cfg, resolve=True) or {}
+        else:
+            vlm_cfg = dict(vlm_cfg)
+        vlm_cfg["checkpoint_path"] = vlm_dir
+        vlm_cfg["load_pretrained"] = False
+        params["vlm_backbone"] = vlm_cfg
+        logger.info("[%s] using self-contained VLM config/tokenizer assets: %s (load_pretrained=False)", tag, vlm_dir)
 
     logger.info("[%s] building architecture from self-contained ckpt dir: %s", tag, ckpt_dir)
     architecture = build_architecture(resolved_arch.registry_name, params)
@@ -313,7 +335,7 @@ def propagate_component_specs(ckpt_cfg: DictConfig, cfg: DictConfig) -> None:
 # Wan uses ``tokenizer/``, cosmos3_edge uses ``text_tokenizer/``. Relaying only
 # the first would produce a checkpoint that carries the ``components`` marker
 # (so it claims self-containment) but no tokenizer for the deploy build to read.
-_CKPT_ARTIFACT_DIRS = ("tokenizer", "text_tokenizer")
+_CKPT_ARTIFACT_DIRS = ("tokenizer", "text_tokenizer", "vlm_backbone")
 
 
 def copy_ckpt_artifacts(ckpt_dir: str, output_dir: str) -> None:

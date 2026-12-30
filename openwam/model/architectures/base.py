@@ -382,15 +382,12 @@ class BaseArchitecture(ABC, nn.Module):
     # --- Checkpoint save / load ---
 
     def save_checkpoint(self, path: str, *, state_dict: dict | None = None) -> None:
-        """Save architecture state to safetensors.
-
-        Backbones that declare ``manages_own_weights = True`` (e.g. HuggingFace
-        VLM checkpoints stored in their own directory) are excluded from the
-        main safetensors file; when such a backbone has trainable parameters,
-        its weights are persisted via ``save_trainable_weights(ckpt_dir, ...)``.
+        """Save all architecture state to a unified safetensors file.
 
         ``state_dict`` defaults to ``self.state_dict()`` (deploy export); the
         trainer passes a gathered state_dict (ZeRO/DDP all-gather) instead.
+        Shared/tied tensors (e.g. VLM ``embed_tokens.weight`` <-> ``lm_head.weight``)
+        are cloned so ``safetensors.torch.save_file`` writes every key cleanly.
         """
         from safetensors.torch import save_file
 
@@ -398,29 +395,24 @@ class BaseArchitecture(ABC, nn.Module):
             state_dict = self.state_dict()
 
         ckpt_dir = os.path.dirname(path) or "."
-        excluded_prefixes: tuple[str, ...] = ()
-        for name, bb in self.backbones.items():
-            if not getattr(bb, "manages_own_weights", False):
-                continue
-            prefix = f"{name}."
-            excluded_prefixes += (prefix,)
-            if hasattr(bb, "save_trainable_weights") and any(p.requires_grad for p in bb.parameters()):
-                bb_sd = {k[len(prefix) :]: v for k, v in state_dict.items() if k.startswith(prefix)}
-                bb.save_trainable_weights(ckpt_dir, state_dict=bb_sd or None)
-
-        if excluded_prefixes:
-            state_dict = {k: v for k, v in state_dict.items() if not k.startswith(excluded_prefixes)}
+        seen_ptrs: set[tuple[int, int, torch.dtype, torch.device]] = set()
+        save_sd: dict[str, torch.Tensor] = {}
+        for k, v in state_dict.items():
+            if isinstance(v, torch.Tensor) and v.data_ptr() != 0:
+                ptr_key = (v.data_ptr(), v.numel(), v.dtype, v.device)
+                if ptr_key in seen_ptrs:
+                    v = v.clone()
+                else:
+                    seen_ptrs.add(ptr_key)
+            save_sd[k] = v
 
         os.makedirs(ckpt_dir, exist_ok=True)
-        save_file(state_dict, path)
+        save_file(save_sd, path)
 
     def load_checkpoint(self, path: str, strict: bool = True) -> None:
-        """Load architecture state from a safetensors checkpoint.
+        """Load architecture state from a unified safetensors checkpoint.
 
-        Backbones that declare ``manages_own_weights = True`` store their
-        weights outside the safetensors file; missing keys under those
-        prefixes are tolerated under ``strict=True``, while any unexpected key
-        or missing key from other modules still raises.
+        Logs full ``missing`` and ``unexpected`` key lists whenever non-empty.
 
         Meta-device sub-modules (self-contained deploy empty shells built
         via ``from_empty`` / ``init_empty_weights``) need
@@ -436,14 +428,12 @@ class BaseArchitecture(ABC, nn.Module):
         state_dict = load_file(path)
         has_meta = any(p.device.type == "meta" for p in self.parameters())
         missing, unexpected = self.load_state_dict(state_dict, strict=False, assign=has_meta)
-        if strict:
-            excluded_prefixes = tuple(
-                f"{name}." for name, bb in self.backbones.items() if getattr(bb, "manages_own_weights", False)
-            )
-            if excluded_prefixes:
-                missing = [k for k in missing if not k.startswith(excluded_prefixes)]
-            if missing or unexpected:
-                raise RuntimeError(f"Strict load failed: missing={missing}, unexpected={unexpected}")
+        if missing:
+            logger.warning("Checkpoint %s missing keys (%d): %s", path, len(missing), missing)
+        if unexpected:
+            logger.warning("Checkpoint %s unexpected keys (%d): %s", path, len(unexpected), unexpected)
+        if strict and (missing or unexpected):
+            raise RuntimeError(f"Strict load failed: missing={missing}, unexpected={unexpected}")
 
     # --- Training: module management ---
 

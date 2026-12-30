@@ -286,14 +286,11 @@ def test_vla_connector_override_dispatches_on_instantiated_head(monkeypatch):
     assert isinstance(arch._unpack_head_conditioning(cond), torch.Tensor)
 
 
-def test_trainable_vlm_checkpoint_saves_vlm_dir(tmp_path, monkeypatch):
+def test_trainable_vlm_checkpoint_saves_in_unified_safetensors(tmp_path, monkeypatch):
+    from safetensors.torch import load_file
     from openwam.model import build_architecture
 
     stub = _SinglePassStubVLM()
-    saved = {}
-    stub.save_trainable_weights = lambda output_dir, state_dict=None: saved.update(
-        {"output_dir": output_dir, "keys": sorted(state_dict.keys()) if state_dict else []}
-    )
     monkeypatch.setattr(
         "openwam.model.architectures.vla.base_vla.build_vlm_backbone",
         lambda name, **kwargs: stub,
@@ -311,8 +308,9 @@ def test_trainable_vlm_checkpoint_saves_vlm_dir(tmp_path, monkeypatch):
     ckpt = tmp_path / "checkpoint_step_10.safetensors"
     arch.save_checkpoint(str(ckpt))
     assert ckpt.is_file()
-    assert saved["output_dir"] == str(tmp_path)
-    assert "vlm_model.lm_head.weight" in saved["keys"]
+    saved = load_file(str(ckpt))
+    assert "vlm_backbone.vlm_model.lm_head.weight" in saved
+    assert not (tmp_path / "vlm_backbone").exists()
 
 
 # ---------------------------------------------------------------------------

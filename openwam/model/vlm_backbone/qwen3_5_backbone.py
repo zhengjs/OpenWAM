@@ -19,7 +19,7 @@ class Qwen3_5Backbone(QwenBaseVLMBackbone):
     def _build_vlm_model(
         self,
         *,
-        checkpoint_path: str,
+        checkpoint_path: Optional[str],
         dtype: torch.dtype,
         load_pretrained: bool,
         attn_implementation: str,

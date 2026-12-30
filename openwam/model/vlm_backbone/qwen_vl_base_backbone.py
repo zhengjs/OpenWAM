@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 from abc import abstractmethod
 from typing import Any, Optional, Sequence, Union
 
@@ -31,7 +30,7 @@ class QwenBaseVLMBackbone(VlmBackbone):
 
     def __init__(
         self,
-        checkpoint_path: str,
+        checkpoint_path: Optional[str] = None,
         dtype: torch.dtype = torch.bfloat16,
         load_pretrained: bool = True,
         *,
@@ -50,7 +49,10 @@ class QwenBaseVLMBackbone(VlmBackbone):
                 f"prompt_style must be 'chat_messages' or 'processor_text', got {prompt_style!r}"
             )
         if not checkpoint_path:
-            raise ValueError(f"{self.__class__.__name__} requires a non-empty checkpoint_path.")
+            raise ValueError(
+                f"{self.__class__.__name__} requires checkpoint_path (a pretrained VLM directory "
+                "or a checkpoint's vlm_backbone config/tokenizer directory)."
+            )
 
         self._prompt_style = prompt_style
         self._add_generation_prompt = add_generation_prompt
@@ -411,29 +413,11 @@ class QwenBaseVLMBackbone(VlmBackbone):
     # --- Deploy ---
 
     def save_deploy_assets(self, output_dir: str, cfg) -> None:
-        """Copy the VLM checkpoint directory into ``<output_dir>/vlm_backbone``."""
-        if getattr(self, "_vocab_extended", False):
-            self.save_trainable_weights(output_dir)
-            return
-        if not self._checkpoint_path:
-            return
-        dest = os.path.join(output_dir, "vlm_backbone")
-        if os.path.exists(dest):
-            return
-        shutil.copytree(self._checkpoint_path, dest)
-        logger.info("Copied VLM checkpoint to %s", dest)
-
-    def save_trainable_weights(self, output_dir: str, state_dict: Optional[dict] = None) -> None:
-        """Persist updated VLM weights into ``<output_dir>/vlm_backbone``."""
+        """Save lightweight VLM config and processor/tokenizer into ``<output_dir>/vlm_backbone`` (no weights)."""
         dest = os.path.join(output_dir, "vlm_backbone")
         os.makedirs(dest, exist_ok=True)
-        model_sd = None
-        if state_dict is not None:
-            prefix = "vlm_model."
-            stripped = {k[len(prefix) :]: v for k, v in state_dict.items() if k.startswith(prefix)}
-            if stripped:
-                model_sd = stripped
-        self.vlm_model.save_pretrained(dest, state_dict=model_sd)
+        if getattr(self.vlm_model, "config", None) is not None:
+            self.vlm_model.config.save_pretrained(dest)
         if self.processor is not None:
             self.processor.save_pretrained(dest)
-        logger.info("Saved trainable VLM checkpoint to %s", dest)
+        logger.info("Saved VLM config/processor assets (no weights) to %s", dest)

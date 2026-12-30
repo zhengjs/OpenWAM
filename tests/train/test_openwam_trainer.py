@@ -475,8 +475,8 @@ def test_save_load_checkpoint():
             assert torch.equal(v1, v2), f"Weight mismatch for {k1}"
 
 
-def test_save_checkpoint_excludes_vlm_backbone():
-    """Architecture save_checkpoint must exclude vlm_backbone params (saved separately)."""
+def test_save_checkpoint_includes_vlm_backbone():
+    """Architecture save_checkpoint must persist vlm_backbone params inside the unified safetensors."""
     from openwam.model.architectures.base import BaseWAMArchitecture
 
     class _VLMArch(BaseWAMArchitecture):
@@ -484,7 +484,6 @@ def test_save_checkpoint_excludes_vlm_backbone():
             super().__init__(cfg=None)
             self.action_head = nn.Linear(16, 8)
             self.vlm_backbone = nn.Linear(16, 32)
-            self.vlm_backbone.manages_own_weights = True
 
         def forward(self, *args, **kwargs):  # pragma: no cover
             raise NotImplementedError
@@ -492,6 +491,7 @@ def test_save_checkpoint_excludes_vlm_backbone():
     arch = _VLMArch()
     with torch.no_grad():
         arch.action_head.weight.copy_(torch.randn_like(arch.action_head.weight))
+        arch.vlm_backbone.weight.copy_(torch.randn_like(arch.vlm_backbone.weight))
 
     with tempfile.TemporaryDirectory() as tmpdir:
         ckpt_path = str(Path(tmpdir) / "vlm_ckpt.safetensors")
@@ -500,12 +500,54 @@ def test_save_checkpoint_excludes_vlm_backbone():
         from safetensors.torch import load_file
 
         saved = load_file(ckpt_path)
-        assert not any(k.startswith("vlm_backbone.") for k in saved), "vlm_backbone params should be excluded"
+        assert any(k.startswith("vlm_backbone.") for k in saved), "vlm_backbone params should be saved in unified ckpt"
         assert any(k.startswith("action_head.") for k in saved), "non-VLM params should be saved"
+        assert not (Path(tmpdir) / "vlm_backbone").exists(), "separate vlm_backbone weights dir must not be created"
 
         reloaded = _VLMArch()
         reloaded.load_checkpoint(ckpt_path)
         assert torch.equal(reloaded.action_head.weight, arch.action_head.weight)
+        assert torch.equal(reloaded.vlm_backbone.weight, arch.vlm_backbone.weight)
+
+
+def test_load_checkpoint_logs_full_missing_and_unexpected(caplog):
+    """load_checkpoint must log full missing and unexpected key lists and enforce strict=True."""
+    import logging
+    from openwam.model.architectures.base import BaseWAMArchitecture
+
+    class _SrcArch(BaseWAMArchitecture):
+        def __init__(self):
+            super().__init__(cfg=None)
+            self.action_head = nn.Linear(16, 8)
+            self.extra_head = nn.Linear(8, 4)
+
+        def forward(self, *args, **kwargs):  # pragma: no cover
+            raise NotImplementedError
+
+    class _DstArch(BaseWAMArchitecture):
+        def __init__(self):
+            super().__init__(cfg=None)
+            self.action_head = nn.Linear(16, 8)
+            self.missing_head = nn.Linear(8, 4)
+
+        def forward(self, *args, **kwargs):  # pragma: no cover
+            raise NotImplementedError
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ckpt_path = str(Path(tmpdir) / "mismatch.safetensors")
+        _SrcArch().save_checkpoint(ckpt_path)
+
+        dst = _DstArch()
+        with caplog.at_level(logging.WARNING, logger="openwam.model.architectures.base"):
+            dst.load_checkpoint(ckpt_path, strict=False)
+        log_text = "\n".join(r.message for r in caplog.records)
+        assert "missing_head.weight" in log_text
+        assert "missing_head.bias" in log_text
+        assert "extra_head.weight" in log_text
+        assert "extra_head.bias" in log_text
+
+        with pytest.raises(RuntimeError, match="Strict load failed"):
+            dst.load_checkpoint(ckpt_path, strict=True)
 
 
 def test_manage_checkpoints():
@@ -726,7 +768,7 @@ def _loop_trainer(monkeypatch, tmp_path, *, num_epochs, max_steps, batches_per_e
     trainer.finish_training = lambda *args, **kwargs: None
 
     monkeypatch.setattr(trainer_module, "reduce_step_metrics", lambda *args, **kwargs: {})
-    monkeypatch.setattr(trainer_module, "init_wandb", lambda cfg: None)
+    monkeypatch.setattr(trainer_module, "init_visualizer", lambda cfg, output_path: None)
     monkeypatch.setattr(trainer_module, "save_weights", lambda *args, **kwargs: None)
     monkeypatch.setattr(trainer_module, "manage_checkpoints", lambda *args, **kwargs: None)
     return trainer, calls
@@ -848,3 +890,181 @@ def test_trainer_wires_freeze_and_no_grad_config(monkeypatch, no_grad_cfg, expec
 
 
 @pytest.mark.parametrize("adam_foreach,expected", [(None, None), (False, False), (True, True)])
+def test_build_optimizer_passes_foreach_and_betas(adam_foreach, expected):
+    """``adam_foreach: false`` disables AdamW's multi-tensor scratch peak; ``None`` leaves PyTorch default."""
+    from openwam.model.architectures.base import BaseArchitecture
+
+    class _StubArch(BaseArchitecture):
+        def __init__(self):
+            super().__init__(cfg=None)
+            self.action_backbone = nn.Linear(4, 4)
+            self.trajectory_embed = nn.Parameter(torch.randn(1, 4))
+
+        def forward(self, *args, **kwargs):
+            raise NotImplementedError
+
+        def generate(self, *args, **kwargs):
+            raise NotImplementedError
+
+    trainer = OpenWAMTrainer.__new__(OpenWAMTrainer)
+    trainer.architecture = _StubArch()
+    trainer.cfg = SimpleNamespace(
+        model=SimpleNamespace(freeze=[]),
+        training=SimpleNamespace(
+            learning_rate=5e-5,
+            action_lr=1e-4,
+            video_lr=None,
+            weight_decay=0.01,
+            adam_betas=[0.9, 0.95],
+            adam_foreach=adam_foreach,
+        ),
+    )
+
+    opt = trainer.build_optimizer()
+    assert isinstance(opt, torch.optim.AdamW)
+    assert opt.defaults["betas"] == (0.9, 0.95)
+    assert opt.defaults["foreach"] is expected
+    assert {g["lr"] for g in opt.param_groups} == {5e-5, 1e-4}
+
+
+@pytest.mark.parametrize("plain_fp32,expected_dtype", [(True, torch.float32), (False, torch.bfloat16)])
+def test_prepare_accelerate_respects_plain_fp32_params(plain_fp32, expected_dtype):
+    """``plain_fp32_params=False`` keeps trainable bf16 params in bf16 under plain Accelerate."""
+
+    class _MixedPrecAccelerator:
+        device = SimpleNamespace(type="cuda")
+        mixed_precision = "bf16"
+        state = SimpleNamespace(deepspeed_plugin=None)
+
+        def prepare(self, *args):
+            return args
+
+        def unwrap_model(self, model):
+            return model
+
+    class _Bf16Arch(nn.Module):
+        dtype = torch.bfloat16
+
+        def __init__(self):
+            super().__init__()
+            self.w = nn.Parameter(torch.ones(2, 2, dtype=torch.bfloat16))
+
+        def set_dtype_device(self, dtype, device):
+            self.w.data = self.w.data.to(dtype=dtype)
+
+        def move_frozen_to_device(self, device):
+            pass
+
+    trainer = OpenWAMTrainer.__new__(OpenWAMTrainer)
+    trainer.architecture = _Bf16Arch()
+    trainer.accelerator = _MixedPrecAccelerator()
+    trainer.cfg = SimpleNamespace(training=SimpleNamespace(plain_fp32_params=plain_fp32))
+
+    trainer.prepare_accelerate(object(), object(), None)
+    assert trainer.architecture.w.dtype == expected_dtype
+
+
+def test_train_enters_train_mode_before_first_step(monkeypatch, tmp_path):
+    """HF ``from_pretrained`` backbones start in ``.eval()``; ``train()`` must
+    call ``architecture.train()`` so gradient checkpointing & dropout activate."""
+    trainer, _ = _loop_trainer(monkeypatch, tmp_path, num_epochs=None, max_steps=1, batches_per_epoch=2)
+    arch = nn.Sequential(nn.Linear(4, 4)).eval()
+    assert arch[0].training is False
+    trainer.architecture = arch
+
+    seen_training = []
+
+    def _check_mode(batch):
+        seen_training.append(arch[0].training)
+        return {"total": torch.tensor(1.0), "video": torch.tensor(0.0), "action": torch.tensor(0.0)}
+
+    trainer.compute_loss = _check_mode
+    trainer.train()
+
+    assert seen_training == [True]
+
+
+def test_build_architecture_from_ckpt_dir_redirects_vlm_backbone(monkeypatch, tmp_path):
+    """When ``<ckpt_dir>/vlm_backbone`` exists, ``build_architecture_from_ckpt_dir``
+    loads VLM weights from it instead of the external ``checkpoint_path``."""
+    from omegaconf import OmegaConf
+
+    import openwam.train.utils.ckpt_model_loader as cml
+
+    ckpt_dir = tmp_path / "run_0"
+    (ckpt_dir / "vlm_backbone").mkdir(parents=True)
+    (ckpt_dir / "config.yaml").write_text(
+        OmegaConf.to_yaml(
+            {
+                "model": {
+                    "architecture": {"name": "VLASystemArchitecture", "variant": "alondyaw"},
+                    "vlm_backbone": {"name": "qwen3_vl_vla", "checkpoint_path": "models/Qwen3-VL-2B-Instruct"},
+                    "action_head": {"action_model_type": "AlonDyawLightning"},
+                }
+            }
+        )
+    )
+
+    captured = {}
+
+    class _StubArch(nn.Module):
+        def load_checkpoint(self, path):
+            captured["weights"] = path
+
+    monkeypatch.setattr(cml, "find_latest_weights", lambda d: str(ckpt_dir / "checkpoint_step_10.safetensors"))
+    monkeypatch.setattr(
+        "openwam.model.build_architecture",
+        lambda name, params: captured.update({"name": name, "params": params}) or _StubArch(),
+    )
+
+    live_cfg = OmegaConf.create(
+        {
+            "model": {
+                "architecture": {"name": "VLASystemArchitecture", "variant": "alondyaw"},
+                "vlm_backbone": {"name": "qwen3_vl_vla", "checkpoint_path": "models/Qwen3-VL-2B-Instruct"},
+            }
+        }
+    )
+    cml.build_architecture_from_ckpt_dir(str(ckpt_dir), weights_required=True, override_cfg=live_cfg)
+
+    assert captured["params"]["vlm_backbone"]["checkpoint_path"] == str(ckpt_dir / "vlm_backbone")
+    assert captured["params"]["vlm_backbone"]["load_pretrained"] is False
+
+
+def test_qwen_vlm_save_deploy_assets_saves_only_config_and_processor(tmp_path):
+    """save_deploy_assets must save config/processor into vlm_backbone/ with zero weight files."""
+    from types import SimpleNamespace
+    from openwam.model.vlm_backbone.qwen_vl_base_backbone import QwenBaseVLMBackbone
+
+    calls = []
+
+    class _DummyConfig:
+        def save_pretrained(self, dest):
+            Path(dest, "config.json").write_text("{}")
+            calls.append(("config", dest))
+
+    class _DummyProcessor:
+        def save_pretrained(self, dest):
+            Path(dest, "tokenizer.json").write_text("{}")
+            calls.append(("processor", dest))
+
+    class _ConcreteQwen(QwenBaseVLMBackbone):
+        def _build_vlm_model(self, **kwargs):
+            return nn.Identity()
+
+    stub = _ConcreteQwen.__new__(_ConcreteQwen)
+    nn.Module.__init__(stub)
+    stub.vlm_model = SimpleNamespace(config=_DummyConfig())
+    stub.processor = _DummyProcessor()
+    stub._checkpoint_path = "/nonexistent/pretrained"
+
+    stub.save_deploy_assets(str(tmp_path), cfg=None)
+    vlm_dir = tmp_path / "vlm_backbone"
+    assert (vlm_dir / "config.json").is_file()
+    assert (vlm_dir / "tokenizer.json").is_file()
+    assert not list(vlm_dir.glob("*.safetensors"))
+    assert not list(vlm_dir.glob("*.bin"))
+    assert len(calls) == 2
+
+    with pytest.raises(ValueError, match="requires checkpoint_path"):
+        _ConcreteQwen(checkpoint_path=None, load_pretrained=False)

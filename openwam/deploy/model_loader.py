@@ -180,8 +180,9 @@ def load_from_checkpoint_dir(
                 "No components or model_path in config; architecture __init__ will attempt to build from config."
             )
 
-    # Use VLM checkpoint saved in the checkpoint dir instead of the external
-    # training-time path so deploy is self-contained.
+    # Use lightweight VLM config/tokenizer assets saved in the checkpoint dir
+    # (no weights); all VLM weights live in the unified safetensors file loaded
+    # by ``architecture.load_checkpoint(ckpt_path)`` below.
     if "vlm_backbone" in params:
         vlm_cfg = params.get("vlm_backbone", {})
         if not isinstance(vlm_cfg, dict):
@@ -190,7 +191,8 @@ def load_from_checkpoint_dir(
         vlm_dir = os.path.join(ckpt_dir, "vlm_backbone")
         if os.path.isdir(vlm_dir):
             vlm_cfg["checkpoint_path"] = vlm_dir
-            logger.info("Using self-contained VLM checkpoint from %s", vlm_dir)
+            vlm_cfg["load_pretrained"] = False
+            logger.info("Using self-contained VLM config/tokenizer assets from %s (load_pretrained=False)", vlm_dir)
 
     architecture = build_architecture(resolved_arch.registry_name, params)
     logger.info("Architecture: %s", resolved_arch.registry_name)

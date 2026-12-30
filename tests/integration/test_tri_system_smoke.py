@@ -667,17 +667,8 @@ def test_tri_system_generate_reuses_cached_vlm_hidden(monkeypatch):
     assert torch.equal(captured["vlm_hidden"], torch.ones(1, 2, 3))
 
 
-def test_save_checkpoint_excludes_vlm_backbone(tmp_path):
-    """``save_checkpoint`` must exclude ``vlm_backbone.*`` params.
-
-    tri_system's Qwen3-VL has tied weights (lm_head ↔ embed_tokens).
-    Rather than deduplicating tied storage in safetensors, we exclude the
-    entire VLM from the safetensors file — it is saved as a separate
-    checkpoint directory by the trainer. This test verifies:
-    (a) vlm_backbone params are not in the saved file,
-    (b) non-VLM params round-trip correctly,
-    (c) load_checkpoint with vlm_backbone present uses strict=False.
-    """
+def test_save_checkpoint_includes_vlm_backbone(tmp_path):
+    """``save_checkpoint`` must include ``vlm_backbone.*`` params in unified safetensors."""
     from openwam.model.architectures.base import BaseWAMArchitecture
 
     class _VLMArch(BaseWAMArchitecture):
@@ -685,7 +676,6 @@ def test_save_checkpoint_excludes_vlm_backbone(tmp_path):
             super().__init__(cfg=None)
             self.action_head = nn.Linear(16, 8)
             self.vlm_backbone = nn.Linear(16, 32)
-            self.vlm_backbone.manages_own_weights = True
 
         def forward(self, *args, **kwargs):  # pragma: no cover
             raise NotImplementedError
@@ -693,6 +683,7 @@ def test_save_checkpoint_excludes_vlm_backbone(tmp_path):
     arch = _VLMArch()
     with torch.no_grad():
         arch.action_head.weight.copy_(torch.randn_like(arch.action_head.weight))
+        arch.vlm_backbone.weight.copy_(torch.randn_like(arch.vlm_backbone.weight))
 
     out = tmp_path / "vlm_ckpt.safetensors"
     arch.save_checkpoint(str(out))
@@ -701,20 +692,21 @@ def test_save_checkpoint_excludes_vlm_backbone(tmp_path):
     from safetensors.torch import load_file
 
     saved = load_file(str(out))
-    assert not any(k.startswith("vlm_backbone.") for k in saved), "vlm_backbone params should be excluded"
+    assert any(k.startswith("vlm_backbone.") for k in saved), "vlm_backbone params should be saved"
     assert any(k.startswith("action_head.") for k in saved), "non-VLM params should be saved"
 
     reloaded = _VLMArch()
     reloaded.load_checkpoint(str(out))
     assert torch.equal(reloaded.action_head.weight, arch.action_head.weight)
+    assert torch.equal(reloaded.vlm_backbone.weight, arch.vlm_backbone.weight)
 
 
-def test_save_load_round_trip_vlm_tied_weights_excluded(tmp_path):
-    """VLM's tied weights (lm_head <-> embed_tokens) are excluded from safetensors.
+def test_save_load_round_trip_vlm_tied_weights_included(tmp_path):
+    """VLM's tied weights (lm_head <-> embed_tokens) are deduplicated and saved in safetensors.
 
-    The save/load round-trip must succeed because ``_exclude_vlm_from_state_dict``
-    removes all ``vlm_backbone.*`` keys (including the tied pair) before
-    ``save_file`` sees them.  Non-VLM params round-trip with value equality.
+    ``save_checkpoint`` clones shared storage tensors before calling ``save_file``
+    so tied weights do not crash safetensors, and both keys round-trip cleanly
+    under ``strict=True``.
     """
     from openwam.model.architectures.base import BaseWAMArchitecture
 
@@ -724,7 +716,6 @@ def test_save_load_round_trip_vlm_tied_weights_excluded(tmp_path):
             self.action_head = nn.Linear(16, 8)
             # Simulate Qwen3-VL: vlm_backbone has tied weights internally
             self.vlm_backbone = nn.Module()
-            self.vlm_backbone.manages_own_weights = True
             self.vlm_backbone.embed_tokens = nn.Embedding(10, 16)
             self.vlm_backbone.lm_head = nn.Linear(16, 10, bias=False)
             self.vlm_backbone.lm_head.weight = self.vlm_backbone.embed_tokens.weight  # tied
@@ -738,18 +729,22 @@ def test_save_load_round_trip_vlm_tied_weights_excluded(tmp_path):
 
     with torch.no_grad():
         arch.action_head.weight.copy_(torch.randn_like(arch.action_head.weight))
+        arch.vlm_backbone.embed_tokens.weight.copy_(torch.randn_like(arch.vlm_backbone.embed_tokens.weight))
 
     out = tmp_path / "tied_vlm.safetensors"
-    arch.save_checkpoint(str(out))  # must not crash — VLM ties excluded
+    arch.save_checkpoint(str(out))  # must not crash despite tied weights
 
     from safetensors.torch import load_file
 
     saved = load_file(str(out))
-    assert not any(k.startswith("vlm_backbone.") for k in saved), "vlm_backbone params should be excluded"
+    assert "vlm_backbone.embed_tokens.weight" in saved
+    assert "vlm_backbone.lm_head.weight" in saved
 
     reloaded = _VLMWithTiedWeights()
     reloaded.load_checkpoint(str(out))
     assert torch.equal(reloaded.action_head.weight, arch.action_head.weight)
+    assert torch.equal(reloaded.vlm_backbone.embed_tokens.weight, arch.vlm_backbone.embed_tokens.weight)
+    assert torch.equal(reloaded.vlm_backbone.lm_head.weight, arch.vlm_backbone.lm_head.weight)
 
 
 def test_tri_system_forward_rejects_vlm_hidden_batch_mismatch():
