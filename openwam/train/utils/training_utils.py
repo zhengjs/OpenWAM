@@ -1,7 +1,7 @@
 """Stateless trainer helpers.
 
 Pure compute / IO with no training state: config access, parameter reporting,
-LR scheduling, wandb, cross-rank reduction, debug-CSV writing.
+LR scheduling, visualization backends (wandb / tensorboard), cross-rank reduction, debug-CSV writing.
 """
 
 import logging
@@ -116,6 +116,52 @@ def init_wandb(cfg):
     )
     logger.info("wandb initialized: %s/%s", project, run.name)
     return run
+
+
+class _TensorBoardVisualizer:
+    """``wandb.Run``-shaped wrapper over ``torch.utils.tensorboard.SummaryWriter``.
+
+    Only the three calls the trainer makes are provided: ``log(dict, step=)`` writes one
+    scalar per key, ``log_image(tag, rgb, step=)`` one image, ``finish()`` flushes and
+    closes the event file.
+    """
+
+    def __init__(self, log_dir: str):
+        from torch.utils.tensorboard import SummaryWriter  # lazy: optional dependency
+
+        self._writer = SummaryWriter(log_dir=log_dir)
+
+    def log(self, log_dict: dict, step=None) -> None:
+        for key, val in log_dict.items():
+            self._writer.add_scalar(key, val, global_step=step)
+
+    def log_image(self, tag: str, image, step=None) -> None:
+        self._writer.add_image(tag, image, global_step=step, dataformats="HWC")
+
+    def finish(self) -> None:
+        self._writer.close()
+
+
+def init_visualizer(cfg, output_path):
+    """Init the training-curve backend selected by ``project.vis_backend``.
+
+    ``wandb``: :func:`init_wandb` (``project.wandb`` settings; None when wandb is
+    not installed). ``tensorboard``: event files under ``<output_path>/tensorboard``
+    (view: ``tensorboard --logdir <output_path>``). ``none``: disabled.
+
+    Returns a run-like object exposing ``log(dict, step=)`` / ``finish()``, or None.
+    """
+    backend = str(cfg_get(cfg_get(cfg, "project", None), "vis_backend", "wandb") or "wandb").lower()
+    if backend == "none":
+        return None
+    if backend == "wandb":
+        return init_wandb(cfg)
+    if backend == "tensorboard":
+        log_dir = os.path.join(output_path, "tensorboard")
+        os.makedirs(log_dir, exist_ok=True)
+        logger.info("tensorboard event files: %s (view: tensorboard --logdir %s)", log_dir, log_dir)
+        return _TensorBoardVisualizer(log_dir)
+    raise ValueError(f"project.vis_backend={backend!r} is not one of: wandb, tensorboard, none")
 
 
 def reduce_step_metrics(accelerator, losses: dict, grad_norm) -> dict:

@@ -51,7 +51,7 @@ from openwam.train.utils.seeding import per_step_seed, seed_process, wire_sample
 from openwam.train.utils.training_utils import (
     build_cosine_scheduler,
     cfg_get,
-    init_wandb,
+    init_visualizer,
     log_parameter_counts,
     reduce_step_metrics,
     write_debug_loss_row,
@@ -276,6 +276,7 @@ class OpenWAMTrainer:
                 save_steps = int(save_steps)
         keep_last_k = int(getattr(t, "keep_last_k_ckpts", 3))
         save_full_states_for_resume = bool(getattr(t, "save_full_states_for_resume", False))
+        vis_steps = int(getattr(t, "vis_steps", 0) or 0)
 
         # Finetune warm-start weights were already loaded at architecture
         # construction (__init__, self-contained ckpt-dir path). Step stays 0.
@@ -305,7 +306,8 @@ class OpenWAMTrainer:
         all_params = [p for group in optimizer.param_groups for p in group["params"]]
 
         is_main = self.accelerator is None or self.accelerator.is_main_process
-        wandb_run = None if (debug or not is_main) else init_wandb(self.cfg)
+        # Training-curve backend (project.vis_backend: wandb / tensorboard / none); debug runs skip it.
+        log_visualizer = None if (debug or not is_main) else init_visualizer(self.cfg, output_path)
 
         opt_step = 0
         global_step = 0
@@ -320,7 +322,7 @@ class OpenWAMTrainer:
             already_done = start_epoch >= num_epochs if epoch_mode else global_step >= max_steps
             if already_done:
                 logger.info("[resume] global_step=%d already complete; finishing.", global_step)
-                self.finish_training(output_path, global_step, save_steps, keep_last_k, is_main, wandb_run)
+                self.finish_training(output_path, global_step, save_steps, keep_last_k, is_main, log_visualizer)
                 return
             if skip_first > 0 and self._run_seed is None:
                 logger.warning(
@@ -401,10 +403,14 @@ class OpenWAMTrainer:
                 steps_per_sec=steps_per_sec,
                 batch_size=batch_size,
                 pbar=pbar,
-                wandb_run=wandb_run,
+                log_visualizer=log_visualizer,
                 debug=debug,
                 output_path=output_path,
             )
+
+            # training.vis_steps: cameras / BEV / control-curve panel for sample 0 of the batch.
+            if vis_steps and global_step % vis_steps == 0 and is_main:
+                self._render_training_sample(batch, global_step, output_path, log_visualizer)
 
             # save_steps: write the weights line (+ the resumable full state when
             # save_full_states_for_resume=true), then prune in lockstep.
@@ -457,7 +463,7 @@ class OpenWAMTrainer:
             run_steps()
 
         pbar.close()
-        self.finish_training(output_path, global_step, save_steps, keep_last_k, is_main, wandb_run)
+        self.finish_training(output_path, global_step, save_steps, keep_last_k, is_main, log_visualizer)
 
     # (3) Called by train() first — AdamW over the per-module (action/video) LR param groups.
     def _prepare_dataset_schedule(self, *, num_epochs, max_steps, batch_size: int) -> None:
@@ -777,7 +783,26 @@ class OpenWAMTrainer:
             out["vlm"] = result["loss_vlm"]
         return out
 
-    # (10) Called each step in train()'s loop — progress bar, wandb log, debug loss-history CSV.
+    # Called every training.vis_steps steps — driving sample panel for the current batch.
+    def _render_training_sample(self, batch, global_step: int, output_path: str, log_visualizer) -> None:
+        """Render the driving sample panel (see openwam.utils.driving_visualizer) for the current batch.
+
+        Writes ``<output_path>/visuals/step_<n>.png`` (+ the html gallery) and pushes the
+        image to the visualizer when it supports ``log_image``. A diagnostic must never
+        kill the run, so rendering errors are logged and swallowed.
+        """
+        from openwam.utils.driving_visualizer import render_training_sample
+
+        try:
+            arch = self.accelerator.unwrap_model(self.architecture)
+            image = render_training_sample(batch, architecture=arch, step=global_step, output_path=output_path)
+        except Exception as exc:  # noqa: BLE001 - visualization is best effort
+            logger.warning("training visualization failed at step %d: %s", global_step, exc)
+            return
+        if image is not None and log_visualizer is not None and hasattr(log_visualizer, "log_image"):
+            log_visualizer.log_image("train/sample", image, step=global_step)
+
+    # (10) Called each step in train()'s loop — progress bar, visualizer log, periodic / debug loss line, debug CSV.
     def log_step(
         self,
         *,
@@ -789,11 +814,11 @@ class OpenWAMTrainer:
         steps_per_sec,
         batch_size,
         pbar,
-        wandb_run,
+        log_visualizer,
         debug,
         output_path,
     ) -> None:
-        """Update progress bar, log to wandb, and (debug) write the loss-history CSV row."""
+        """Update progress bar, log to the visualizer, write the run-log loss line and (debug) the loss-history CSV row."""
         labels = [("action", "loss_action")]
         if "loss_vlm" in metrics:
             labels.append(("vlm", "loss_vlm"))
@@ -810,7 +835,7 @@ class OpenWAMTrainer:
             pbar.set_postfix(postfix)
             pbar.update(1)
 
-        if wandb_run is not None:
+        if log_visualizer is not None:
             num_procs = self.accelerator.num_processes if self.accelerator is not None else 1
             log_dict = {
                 "train/loss": loss_total,
@@ -871,9 +896,9 @@ class OpenWAMTrainer:
         save_steps,
         keep_last_k: int,
         is_main: bool,
-        wandb_run,
+        log_visualizer,
     ) -> None:
-        """Unified teardown for every exit path: final weights, drop resume state, close wandb.
+        """Unified teardown for every exit path: final weights, drop resume state, close the visualizer.
 
         Falsy ``save_steps`` = a profiling/no-write run, so no final artifact (matches the
         periodic-save gating). After the final weights land, ``finalize_keep_weights_only``
@@ -885,5 +910,5 @@ class OpenWAMTrainer:
         self.accelerator.wait_for_everyone()
         if is_main:
             finalize_keep_weights_only(output_path, keep_last_k)
-        if wandb_run is not None:
-            wandb_run.finish()
+        if log_visualizer is not None:
+            log_visualizer.finish()
