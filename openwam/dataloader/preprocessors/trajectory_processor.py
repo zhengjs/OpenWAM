@@ -235,26 +235,36 @@ class TrajectoryProcessor(BasePreprocessor):
         idx, dist = nearest_rows(ts_us, grid_us)
         v_grid = speed_all[idx].copy()
         dyaw_grid = yaw_rate_all[idx].copy()
+        bad = dist > self.gate_us
+        if self.overflow != "nearest" and bad.any():
+            if self.overflow == "error":
+                raise ValueError(
+                    f"trajectory: ego_state gap {int(dist[bad].max()) / 1e6:.3f}s exceeds "
+                    f"timestamp_diff_threshold {self.gate_us / 1e6:.3f}s"
+                )
+            if self.overflow in ("zero_fill", "mask"):
+                v_grid[bad] = 0.0
+                dyaw_grid[bad] = 0.0
+
         if self.accel_source == "diff" or not has_accel_col:
             a_grid = np.zeros_like(v_grid)
-            if len(v_grid) > 1:
-                a_grid[1:] = np.diff(v_grid) / dt_s
+            if len(v_grid) > 1 and len(ts_us) > 0:
+                # Linearly interpolate speed onto the uniform 0.1s grid before
+                # differencing: when ego_state spacing is 100-200ms (e.g. spatial
+                # sampling during deceleration), nearest_rows repeats indices and
+                # np.diff(v_grid)/dt_s creates 0 <-> 2x sawtooth spikes.
+                v_interp = np.interp(grid_us, ts_us, speed_all).astype(np.float32)
+                a_grid[1:] = np.diff(v_interp) / dt_s
                 a_grid[0] = a_grid[1]
+                if self.overflow != "nearest":
+                    # Differencing across a gap row would give a spurious jump.
+                    a_grid[1:][bad[1:] | bad[:-1]] = 0.0
+                    if bad[1]:
+                        a_grid[0] = 0.0
         else:
             a_grid = a_lon_all[idx].copy()
-
-        if self.overflow != "nearest":
-            bad = dist > self.gate_us
-            if bad.any():
-                if self.overflow == "error":
-                    raise ValueError(
-                        f"trajectory: ego_state gap {int(dist[bad].max()) / 1e6:.3f}s exceeds "
-                        f"timestamp_diff_threshold {self.gate_us / 1e6:.3f}s"
-                    )
-                if self.overflow in ("zero_fill", "mask"):
-                    v_grid[bad] = 0.0
-                    dyaw_grid[bad] = 0.0
-                    a_grid[bad] = 0.0
+            if self.overflow != "nearest":
+                a_grid[bad] = 0.0
 
         f_slice = slice(cur + 1, None)
         v_f, dyaw_f, a_f = v_grid[f_slice], dyaw_grid[f_slice], a_grid[f_slice]

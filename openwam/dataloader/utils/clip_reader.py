@@ -50,6 +50,31 @@ class ClipHandle:
         self._topics: Dict[str, object] = {}  # lazy parquet, None when the file is absent
         self._calib = None  # lazy json
 
+    def close(self) -> None:
+        """Close every open PyAV container (idempotent).
+
+        PyAV ``InputContainer`` dealloc does NOT release the decoder's buffers /
+        demuxer state when a handle is merely dropped (observed: ~20 MB retained per
+        opened container, i.e. ~100 MB per sample when the LRU cycles clips — a
+        DataLoader worker then reaches the host OOM in a few dozen steps). An
+        explicit ``close()`` returns that memory immediately, so every eviction
+        from ``ClipReader`` must go through here.
+        """
+        for container in self._containers.values():
+            try:
+                container.close()
+            except Exception:  # noqa: BLE001 - best effort teardown
+                pass
+        self._containers.clear()
+        self._streams.clear()
+
+    def __del__(self):
+        # Best effort: drop the containers even for handles used outside ClipReader.
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001 - interpreter shutdown may already have torn down av
+            pass
+
     # ----- video ---------------------------------------------------------------
 
     def _open_cam(self, cam: str):
@@ -239,5 +264,6 @@ class ClipReader:
         handle = ClipHandle(clip_uri)
         self._cache[clip_uri] = handle
         while len(self._cache) > self._lru_size:
-            self._cache.popitem(last=False)
+            _, evicted = self._cache.popitem(last=False)
+            evicted.close()  # release the PyAV decoder buffers, see ClipHandle.close
         return handle

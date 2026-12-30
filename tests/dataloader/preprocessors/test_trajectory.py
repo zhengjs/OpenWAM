@@ -161,6 +161,58 @@ def test_timestamp_gate_masks_far_steps(tmp_path):
     np.testing.assert_allclose(out[DatasetKey.FUTURE_TRAJECTORY], 0.0, atol=1e-6)
 
 
+def test_gap_inside_horizon_masks_everything_after_it(tmp_path):
+    """Rows resume after a 0.5 s ego_state gap: the later rows are a discontinuous
+    jump (and a spurious a_lon), so the valid mask must be a prefix."""
+    ts_us = T0 + np.concatenate([np.arange(0, 16) * 100_000, np.arange(20, 31) * 100_000])  # 0-1.5 s, 2.0-3.0 s
+    speed = np.where(ts_us < T0 + 2_000_000, 2.0, 4.0).astype(np.float32)
+    x = np.concatenate([np.cumsum(np.full(16, 0.2)), np.cumsum(np.full(11, 0.4)) + 3.2])
+    clip = _write_clip(tmp_path, ts_us=ts_us, x=x, y=np.zeros(len(ts_us)), yaw=np.zeros(len(ts_us)),
+                      speed=speed, yaw_rate=np.zeros(len(ts_us)))
+    proc = TrajectoryProcessor(
+        future_len=10, dt_pred_us=DT_US, timestamp_diff_threshold=0.05, overflow="mask", fde_check="off"
+    )
+    out = proc.process(_data(clip, ANCHOR_US, horizon=10))
+
+    mask = out[DatasetKey.RAW_TRAJECTORY_VALID_MASK]
+    assert mask.tolist() == [1] * 5 + [0] * 5  # 1.1..1.5 s only; 1.6 s is 0.1 s from any row
+    np.testing.assert_allclose(out[DatasetKey.RAW_GT_TRAJECTORY][5:], 0.0, atol=1e-6)
+    np.testing.assert_allclose(out[DatasetKey.FUTURE_TRAJECTORY_ALON][:5], 0.0, atol=1e-5)
+    np.testing.assert_allclose(out[DatasetKey.FUTURE_TRAJECTORY_VLON][:5], 2.0, atol=1e-5)
+    np.testing.assert_allclose(out[DatasetKey.FUTURE_TRAJECTORY_ALON][5:], 0.0, atol=1e-6)
+
+
+def test_coarse_ego_state_diff_accel_no_sawtooth(tmp_path):
+    """When ego_state rows are ~180 ms apart (<= 100 ms from every 0.1 s grid point),
+    accel_source='diff' must not produce 0 <-> 2x sawtooth spikes from repeated nearest_rows."""
+    ts_us = T0 + np.arange(0, 3_000_001, 180_000, dtype=np.int64)  # ~5.56 Hz
+    t = (ts_us - T0) / 1e6
+    a_true = -2.0
+    v0 = 10.0
+    speed = (v0 + a_true * t).astype(np.float32)
+    x = v0 * t + 0.5 * a_true * (t ** 2)
+    clip = _write_clip(
+        tmp_path,
+        ts_us=ts_us,
+        x=x,
+        y=np.zeros(len(ts_us)),
+        yaw=np.zeros(len(ts_us)),
+        speed=speed,
+        yaw_rate=np.zeros(len(ts_us)),
+    )
+    proc = TrajectoryProcessor(
+        future_len=10,
+        dt_pred_us=DT_US,
+        timestamp_diff_threshold=0.1,
+        overflow="mask",
+        accel_source="diff",
+        fde_check="off",
+    )
+    out = proc.process(_data(clip, ANCHOR_US, horizon=10))
+    alon = out[DatasetKey.FUTURE_TRAJECTORY_ALON].reshape(-1)
+    np.testing.assert_allclose(alon, a_true, atol=1e-4)
+
+
 def test_overflow_error_policy_raises(tmp_path):
     clip, _ = _straight_clip(tmp_path, speed=2.0, loc_hz=1)
     proc = TrajectoryProcessor(future_len=5, dt_pred_us=DT_US, overflow="error", fde_check="off")

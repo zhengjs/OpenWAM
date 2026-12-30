@@ -114,7 +114,13 @@ def gt_future_traj_ego(
     max_gap_us: Optional[int] = None,
     overflow: str = "mask",
 ) -> tuple:
-    """World poses -> ego-rig future trajectory ``[T_pred, 3]`` (dx, dy, dyaw)."""
+    """World poses -> ego-rig future trajectory ``[T_pred, 3]`` (dx, dy, dyaw).
+
+    ``valid`` is always a *prefix* of the horizon: with ``overflow="mask"`` the first
+    grid step whose nearest ego_state row is farther than ``max_gap_us`` ends the
+    horizon. A gap in the ego_state rows makes every later row a discontinuous
+    jump (and a huge spurious ``a_lon``), so steps after a gap are never valid.
+    """
     if overflow not in TRAJ_OVERFLOW_POLICIES:
         raise ValueError(
             f"gt_future_traj_ego: unknown overflow={overflow!r}; expected {TRAJ_OVERFLOW_POLICIES}"
@@ -145,8 +151,9 @@ def gt_future_traj_ego(
                 traj = traj.copy()
                 traj[bad] = 0.0
             else:
-                valid = valid.copy()
                 valid[bad] = 0
+                valid = np.cumsum(valid == 0) == 0  # prefix: nothing after the first gap
+                valid = valid.astype(np.int8)
                 traj = traj * valid[:, None]
     return traj, valid
 
