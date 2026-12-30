@@ -151,7 +151,7 @@ class PromptTemplateProcessor(BasePreprocessor):
         assistant = (
             f"Please predict the future {self.future_horizon_s:g} seconds accelerations with "
             f"intervals of {self.prediction_interval_s:g} seconds.<|im_end|>\n"
-            "<|im_start|>assistant\n<traj_start><traj_end>"
+            "<|im_start|>assistant\n<|traj_start|>"
         )
         parts = [SYSTEM_TEXT, *kept, suggestion, assistant]
         data[DatasetKey.PROMPT_TEMPLATE] = "".join(

@@ -104,6 +104,7 @@ def build_vla_action_head(cfg=None, **overrides) -> VLAActionHead:
             traj_decay_start_step=int(merged.get("traj_decay_start_step", 6)),
             traj_decay_gamma=float(merged.get("traj_decay_gamma", 0.976)),
             output_head_logits=bool(merged.get("output_head_logits", False)),
+            normalize_input=bool(merged.get("normalize_input", False)),
         )
     raise KeyError(
         f"Unknown VLA action head type '{model_type}'. "

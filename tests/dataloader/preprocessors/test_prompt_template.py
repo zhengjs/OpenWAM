@@ -27,7 +27,7 @@ def test_skeleton_contains_fixed_head_and_assistant():
     template = _proc(enable_random_shuffle=False).process(_data())[DatasetKey.PROMPT_TEMPLATE]
     assert template.startswith(SYSTEM_TEXT)
     assert "Please predict the future 6 seconds accelerations with intervals of 0.25 seconds." in template
-    assert template.rstrip().endswith("<|im_start|>assistant\n<traj_start><traj_end>")
+    assert template.rstrip().endswith("<|im_start|>assistant\n<|traj_start|>")
 
 
 def test_camera_segment_uses_camera_placeholders():

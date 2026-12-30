@@ -180,6 +180,7 @@ class AlonDyawActionHead(VLAActionHead):
         traj_decay_start_step: int = 6,
         traj_decay_gamma: float = 0.976,
         output_head_logits: bool = False,
+        normalize_input: bool = False,
     ) -> None:
         super().__init__()
         self._input_channels = int(input_channels)
@@ -203,7 +204,14 @@ class AlonDyawActionHead(VLAActionHead):
         self.traj_decay_start_step = int(traj_decay_start_step)
         self.traj_decay_gamma = float(traj_decay_gamma)
         self.output_head_logits = bool(output_head_logits)
+        # LayerNorm on the raw backbone hidden states before the MLP. The frozen-VLM
+        # query features have norm ~100+ per token with a large sample-independent
+        # component; feeding them raw makes the ReLU layer die (all units off ->
+        # exactly-zero output and gradient) after any large early step, and slows
+        # the readout by ~10x. Off by default so existing checkpoints load strict.
+        self.normalize_input = bool(normalize_input)
         self.last_loss_components: Dict[str, Tensor] = {}
+        self.last_prediction: Dict[str, Tensor] = {}
 
         self.blocks = nn.ModuleList(
             [
@@ -221,6 +229,7 @@ class AlonDyawActionHead(VLAActionHead):
             prev_channels = int(width)
         self.hidden_layers = nn.Sequential(*hidden_layers)
         self.output_layer = nn.Linear(prev_channels, 2, bias=False)
+        self.input_norm: nn.Module = nn.LayerNorm(self._input_channels) if self.normalize_input else nn.Identity()
 
     @property
     def action_dim(self) -> int:
@@ -237,6 +246,10 @@ class AlonDyawActionHead(VLAActionHead):
                 f"{type(self).__name__} input dim mismatch: got {embeds.shape[-1]}, "
                 f"expected input_channels={self._input_channels}."
             )
+        if self.normalize_input:
+            # In the module dtype: trainable params stay fp32 under autocast in
+            # training, while a bf16 eval / deploy build needs bf16 input for the blocks.
+            embeds = self.input_norm(embeds.to(self.input_norm.weight.dtype))
         for blk in self.blocks:
             embeds = blk(embeds)
 
@@ -395,6 +408,12 @@ class AlonDyawActionHead(VLAActionHead):
             "loss_vxvy": loss_vxvy.detach(),
             "loss_alon": loss_alon.detach(),
             "loss_dyaw": loss_dyaw.detach(),
+        }
+        # Detached per-step predictions of the last forward (visualizers / diagnostics).
+        self.last_prediction = {
+            "waypoints": out["waypoints"].detach(),
+            "alon": out["alon"].detach(),
+            "dyaw": out["dyaw"].detach(),
         }
         return (
             self.loss_weight_traj * loss_traj
